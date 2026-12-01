@@ -21,3 +21,13 @@ character-sheets/
 # Python bytecode from the prototype verifier
 __pycache__/
 *.pyc
+
+# Class accounts: student rosters, printed logins and service account keys never go in the repo.
+scripts/firebase/node_modules/
+roster*.csv
+logins*.csv
+*service-account*.json
+*-firebase-adminsdk-*.json
+.firebaserc
+.env*.local
+firebase/rules-test/node_modules/

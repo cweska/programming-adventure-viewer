@@ -637,6 +637,17 @@ export function flushCourseProgress(): void {
   store.flush();
 }
 
+/** Listen for any change to the course progress outside React (class accounts sync it). Returns the unsubscribe. */
+export function subscribeCourseProgress(listener: () => void): () => void {
+  attachWindowListeners();
+  return store.subscribe(listener);
+}
+
+/** Put progress from the class copy on screen and save it in this browser. */
+export function replaceCourseProgress(progress: CourseProgress): void {
+  store.replace(progress);
+}
+
 /** Change one exercise's progress (key = exerciseKey(...) from schema.ts). */
 export function updateExercise(key: string, fn: (previous: ExerciseProgress) => ExerciseProgress): CourseProgress {
   return store.update(withExercise(key, fn));

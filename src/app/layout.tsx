@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Fraunces, IBM_Plex_Mono } from "next/font/google";
 import Link from "next/link";
+import { AccountBar } from "../components/cloud/AccountBar";
 import "./globals.css";
 import "./course.css";
 import "./course-exercise.css";
@@ -34,6 +35,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/classroom">Classroom</Link>
           </nav>
         </header>
+        <AccountBar />
         {children}
       </body>
     </html>

@@ -1,0 +1,15 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "progress",
+      "fieldPath": "course",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "progress",
+      "fieldPath": "campaign",
+      "indexes": []
+    }
+  ]
+}

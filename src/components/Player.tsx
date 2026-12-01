@@ -52,6 +52,8 @@ import {
 import { pythonAdapter, PythonTimeoutError, whenPythonReady } from "../lib/languages/python";
 import type { Explanation, LiveSession, RunResult } from "../lib/languages/types";
 import { isStaticExport } from "../lib/site";
+import { cloudEnabled } from "../lib/cloud/config";
+import { saveCampaign, savedCampaign, useCloud } from "../lib/cloud/session";
 import { conversationEvents, gameEvents, stageMoves, type StageEvent, type TheaterState } from "../lib/stage/bridge";
 import { ConsolePanel } from "./ConsolePanel";
 import { ConversationScene, type ConversationScript } from "./ConversationScene";
@@ -137,6 +139,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
   const [autosaveReady, setAutosaveReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [resumed, setResumed] = useState(false);
+  const cloud = useCloud();
 
   const navRef = useRef(nav);
   const completedRef = useRef(false);
@@ -447,6 +450,8 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     // Saving starts only after the restore, so the fresh first render never overwrites a save.
     setAutosaveReady(true);
 
+    // With class accounts, the signed-in student is the student (the effect below); the old join is not used.
+    if (cloudEnabled) return;
     const saved = localStorage.getItem(STUDENT_STORAGE_KEY);
     if (!saved) return;
     try {
@@ -521,6 +526,56 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     });
   }
 
+  // The class now knows this student: show the class's saved place, or tell the class where this browser got to.
+  function adoptStudent(session: StudentSession, progress: StoredProgress | null, module: Module, isPreview: boolean) {
+    studentRef.current = session;
+    setStudent(session);
+    const visible = lessonsFor(module, isPreview);
+    const local = localPosition(module, isPreview);
+    const start = visible[0]?.beats[0] ? { lessonId: visible[0].id, beatId: visible[0].beats[0].id } : null;
+    // A save restored in this browser wins a tie: it has the code for every part, not just one.
+    const keepLocal = restoredFromSaveRef.current;
+    if (
+      progress &&
+      (!local || isAhead(progress, local, visible) || (!keepLocal && !isAhead(local, progress, visible)))
+    ) {
+      applyProgress(progress, module, isPreview);
+    } else if (local) {
+      // Played here before joining: bring the class report up to where the student is.
+      const known = progress ?? start;
+      if (!known || isAhead(local, known, visible)) reportLocalProgress(module, isPreview);
+    }
+  }
+
+  // Class accounts: the signed-in student saves to their class. Waits for this browser's save to be restored first.
+  useEffect(() => {
+    if (!cloudEnabled || preview || !autosaveReady) return;
+    const identity = cloud.identity;
+    if (cloud.status !== "signed-in" || !identity?.student) {
+      if (cloud.status === "signed-out" && studentRef.current) {
+        studentRef.current = null;
+        setStudent(null);
+      }
+      return;
+    }
+    const current = studentRef.current;
+    if (current?.id === identity.uid && current.classroomId === cloud.placement.classroomId) return;
+    const module = moduleRef.current;
+    const row = savedCampaign(module.id);
+    adoptStudent(
+      {
+        id: identity.uid,
+        displayName: identity.displayName,
+        classroomId: cloud.placement.classroomId,
+        joinCode: cloud.placement.joinCode,
+      },
+      row ? { moduleId: module.id, ...row } : null,
+      module,
+      false,
+    );
+    // adoptStudent reads refs, so it is not a dependency.
+  }, [cloud.status, cloud.identity, cloud.placement, autosaveReady, preview]);
+
   async function joinClass(name: string, codeValue: string, module: Module, isPreview: boolean) {
     setJoining(true);
     setJoinError("");
@@ -553,28 +608,11 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
         classroomId: body.student.classroomId,
         joinCode: codeValue.trim(),
       };
-      studentRef.current = session;
-      setStudent(session);
       localStorage.setItem(
         STUDENT_STORAGE_KEY,
         JSON.stringify({ displayName: session.displayName, joinCode: session.joinCode }),
       );
-      const progress = body.progress ?? null;
-      const visible = lessonsFor(module, isPreview);
-      const local = localPosition(module, isPreview);
-      const start = visible[0]?.beats[0] ? { lessonId: visible[0].id, beatId: visible[0].beats[0].id } : null;
-      // A save restored in this browser wins a tie: it has the code for every part, not just one.
-      const keepLocal = restoredFromSaveRef.current;
-      if (
-        progress &&
-        (!local || isAhead(progress, local, visible) || (!keepLocal && !isAhead(local, progress, visible)))
-      ) {
-        applyProgress(progress, module, isPreview);
-      } else if (local) {
-        // Played here before joining: bring the class report up to where the student is.
-        const known = progress ?? start;
-        if (!known || isAhead(local, known, visible)) reportLocalProgress(module, isPreview);
-      }
+      adoptStudent(session, body.progress ?? null, module, isPreview);
     } catch {
       setJoinError("Could not join that classroom.");
     } finally {
@@ -595,7 +633,17 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     const currentStudent = studentRef.current;
     if (!currentStudent) return;
     const signature = codeSignature(currentStudent.id, args.lessonId, args.beatId, args.latestCode);
+    let cloudSaved = true;
     const committed = await commitProgress(previewRef.current, async () => {
+      if (cloudEnabled) {
+        cloudSaved = await saveCampaign(moduleRef.current.id, {
+          lessonId: args.lessonId,
+          beatId: args.beatId,
+          status: args.status,
+          latestCode: args.latestCode,
+        });
+        return;
+      }
       if (isStaticExport) {
         saveProgressInBrowser({
           studentId: currentStudent.id,
@@ -621,7 +669,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
         }),
       });
     });
-    if (committed) lastCodeSyncRef.current = signature;
+    if (committed && cloudSaved) lastCodeSyncRef.current = signature;
   }
 
   function flushSave() {
@@ -639,6 +687,16 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     // The class keeps code for one part per lesson: the furthest. Code from a part left behind would move it back.
     if (pending.index < frontierRef.current) return;
     lastCodeSyncRef.current = pending.signature;
+    if (cloudEnabled) {
+      const { moduleId, lessonId, beatId, code: latestCode } = pending.body;
+      const known = savedCampaign(moduleId);
+      // Keep a finished lesson finished: this only updates the code the teacher sees.
+      const status = known?.lessonId === lessonId && known.status === "completed" ? "completed" : "in_progress";
+      void saveCampaign(moduleId, { lessonId, beatId, status, latestCode }).then((saved) => {
+        if (!saved && lastCodeSyncRef.current === pending.signature) lastCodeSyncRef.current = "";
+      });
+      return;
+    }
     fetch("/api/progress/code", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -665,7 +723,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
   useEffect(() => {
     const key = lesson && beat ? `${lesson.id}/${beat.id}` : "";
     if (pendingCodeRef.current && pendingCodeRef.current.key !== key) flushCode();
-    if (isStaticExport || preview || !student || !lesson || !beat) return;
+    if ((isStaticExport && !cloudEnabled) || preview || !student || !lesson || !beat) return;
     // Only the student's own edits are sent; the class already has the part's starting code.
     if (!typedRef.current || nav.index < frontierRef.current) return;
     const signature = codeSignature(student.id, lesson.id, beat.id, code);
@@ -868,10 +926,18 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
         </p>
       ) : null}
       <section className="join-bar" aria-label="Classroom">
-        {isStaticExport ? (
+        {isStaticExport && !cloudEnabled ? (
           <p className="local-note">This class stays in this browser. It does not sync to other computers.</p>
         ) : null}
-        {student ? (
+        {cloudEnabled ? (
+          <p data-testid="join-status">
+            {student
+              ? student.classroomId
+                ? `Saving to your class as ${student.displayName}.`
+                : `Signed in as ${student.displayName}. Enter your class join code at the top of the page.`
+              : "Sign in at the top of the page so your progress saves to your class."}
+          </p>
+        ) : student ? (
           <p data-testid="join-status">Joined as {student.displayName}</p>
         ) : (
           <form

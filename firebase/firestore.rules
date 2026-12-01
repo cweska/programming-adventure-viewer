@@ -1,0 +1,88 @@
+rules_version = '2';
+
+// Emberkeep class accounts. Deploy to a Firebase project of its own, never to the hall-pass app's project:
+// deploying these rules there would replace that app's rules.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // The school's Google Workspace domain. Keep it in step with NEXT_PUBLIC_SCHOOL_DOMAIN.
+    function schoolAccount() {
+      return request.auth.token.email_verified == true
+        && request.auth.token.email.lower().matches('.*@cottonwoodclassical[.]org$');
+    }
+
+    // Username accounts are made only by the teacher's script (scripts/firebase/create-students.mjs),
+    // which sets this claim. An account someone makes for themselves never has it.
+    function usernameAccount() {
+      return request.auth.token.get('student', false) == true;
+    }
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // A teacher signs in with Google, which always verifies the address.
+    function isTeacher() {
+      return signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '') != ''
+        && exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()));
+    }
+
+    function isStudent() {
+      return signedIn() && (schoolAccount() || usernameAccount());
+    }
+
+    // Teachers are listed by hand in the console (admins/{email}). A signed-in account may check only itself.
+    match /admins/{email} {
+      allow get: if signedIn() && request.auth.token.get('email', '').lower() == email;
+      allow list, write: if false;
+    }
+
+    match /classrooms/{classroomId} {
+      allow read, write: if isTeacher();
+    }
+
+    // A student who knows a code may read that one code (to join). Nobody lists codes but the teacher.
+    match /joinCodes/{code} {
+      allow get: if isStudent() || isTeacher();
+      allow list, write: if isTeacher();
+    }
+
+    match /progress/{uid} {
+      // The class can only be one whose join code the student typed. An unchanged class costs no extra reads.
+      function placementOk(data) {
+        return (resource != null
+            && data.classroomId == resource.data.classroomId
+            && data.joinCode == resource.data.joinCode)
+          || (data.classroomId == '' && data.joinCode == '')
+          || (exists(/databases/$(database)/documents/joinCodes/$(data.joinCode))
+            && get(/databases/$(database)/documents/joinCodes/$(data.joinCode)).data.classroomId == data.classroomId);
+      }
+
+      function validOwn(data) {
+        return data.keys().hasOnly([
+            'uid', 'displayName', 'email', 'classroomId', 'classroomName', 'joinCode',
+            'course', 'courseSummary', 'courseUpdatedAt', 'campaign', 'lastActiveAt'
+          ])
+          && data.uid == request.auth.uid
+          && data.email == request.auth.token.get('email', '').lower()
+          && data.displayName is string && data.displayName.size() <= 120
+          && data.classroomId is string && data.joinCode is string
+          && data.classroomName is string && data.classroomName.size() <= 120
+          && (!('course' in data) || (data.course is string && data.course.size() <= 800000))
+          && (!('campaign' in data) || (data.campaign is map && data.campaign.size() <= 50))
+          && placementOk(data);
+      }
+
+      allow read: if (signedIn() && request.auth.uid == uid) || isTeacher();
+      allow create, update: if (isStudent() && request.auth.uid == uid && validOwn(request.resource.data))
+        || isTeacher();
+      allow delete: if isTeacher();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

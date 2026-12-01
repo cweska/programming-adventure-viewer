@@ -1659,3 +1659,142 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Class accounts (shown only when the site is built with Firebase settings) */
+.account-bar {
+  width: min(1040px, calc(100% - 32px));
+  margin: -6px auto 18px;
+  padding: 10px 14px;
+  background: var(--stone-raised);
+  border: 1px solid var(--metal-deep);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.account-line {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.account-sync {
+  color: var(--metal);
+  font-size: 0.92rem;
+}
+
+.account-signin,
+.account-signin form,
+.account-join {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.account-signin {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.account-signin label,
+.account-join label,
+.teacher-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.92rem;
+}
+
+.account-or {
+  margin: 0;
+  color: var(--metal);
+  font-size: 0.92rem;
+}
+
+button.account-quiet {
+  background: transparent;
+  border-color: var(--metal-deep);
+}
+
+/* Teacher view */
+.teacher-page h1,
+.teacher-page h2 {
+  font-family: var(--font-display), Palatino, "Palatino Linotype", serif;
+  margin: 0;
+}
+
+.teacher-panel {
+  padding: 14px;
+  background: var(--stone-raised);
+  border: 1px solid var(--metal-deep);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.teacher-form,
+.teacher-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.teacher-tools select {
+  font: inherit;
+  color: #f4f7fb;
+  background: #121417;
+  border: 1px solid #3c4452;
+  padding: 8px 10px;
+}
+
+.teacher-table-wrap {
+  overflow-x: auto;
+}
+
+.teacher-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.92rem;
+}
+
+.teacher-table th,
+.teacher-table td {
+  border-bottom: 1px solid var(--metal-deep);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.teacher-table th {
+  color: var(--metal);
+  font-weight: 500;
+}
+
+.teacher-cell-done {
+  color: #9fd49a;
+}
+
+.teacher-cell-started {
+  color: #e8c77a;
+}
+
+.teacher-muted {
+  color: var(--metal);
+}
+
+.teacher-code {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px;
+  background: #121417;
+  border: 1px solid #3c4452;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}

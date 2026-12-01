@@ -1,0 +1,127 @@
+/**
+ * Firestore rules tests for class accounts. Runs against the emulator, apart from `npm test`:
+ *   cd firebase/rules-test && npm install && npm test
+ * (needs Java for the emulator).
+ */
+import { readFileSync } from "node:fs";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
+import { doc, getDoc, getDocs, collection, query, where, setDoc, deleteDoc } from "firebase/firestore";
+
+let env;
+
+const ava = { email: "ava.r@cottonwoodclassical.org", email_verified: true, name: "Ava R" };
+const zed = { email: "zed@students.invalid", email_verified: false, student: true };
+const outsider = { email: "someone@gmail.com", email_verified: true };
+const selfMade = { email: "fake@students.invalid", email_verified: false };
+const teacher = { email: "carter.weska@cottonwoodclassical.org", email_verified: true };
+
+function own(uid, token, patch = {}) {
+  return {
+    uid,
+    displayName: token.name ?? "Student",
+    email: token.email,
+    classroomId: "",
+    classroomName: "",
+    joinCode: "",
+    lastActiveAt: "2026-12-01T00:00:00Z",
+    ...patch,
+  };
+}
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: "demo-emberkeep",
+    firestore: { rules: readFileSync(new URL("../firestore.rules", import.meta.url), "utf8") },
+  });
+});
+
+after(async () => {
+  await env?.cleanup();
+});
+
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, "admins", teacher.email), {});
+    await setDoc(doc(db, "classrooms", "c1"), { name: "Tech 3", joinCode: "EMBER3" });
+    await setDoc(doc(db, "joinCodes", "EMBER3"), { classroomId: "c1", name: "Tech 3" });
+    await setDoc(doc(db, "progress", "other"), own("other", { email: "other@cottonwoodclassical.org" }));
+  });
+});
+
+describe("students", () => {
+  it("a school Google account saves its own progress", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    await assertSucceeds(setDoc(doc(db, "progress", "ava"), own("ava", ava, { course: "{}" })));
+    await assertSucceeds(getDoc(doc(db, "progress", "ava")));
+  });
+
+  it("a username account made by the teacher's script saves its own progress", async () => {
+    const db = env.authenticatedContext("zed", zed).firestore();
+    await assertSucceeds(setDoc(doc(db, "progress", "zed"), own("zed", zed)));
+  });
+
+  it("an account from outside the school, or one a student made themselves, can't save", async () => {
+    const gmail = env.authenticatedContext("g", outsider).firestore();
+    await assertFails(setDoc(doc(gmail, "progress", "g"), own("g", outsider)));
+    const fake = env.authenticatedContext("f", selfMade).firestore();
+    await assertFails(setDoc(doc(fake, "progress", "f"), own("f", selfMade)));
+    const nobody = env.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(nobody, "progress", "other")));
+  });
+
+  it("a student can't read or write another student's progress", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    await assertFails(getDoc(doc(db, "progress", "other")));
+    await assertFails(setDoc(doc(db, "progress", "other"), own("other", ava)));
+    await assertFails(setDoc(doc(db, "progress", "ava"), own("other", ava)));
+    await assertFails(getDocs(collection(db, "progress")));
+  });
+
+  it("joins a class only with its real join code", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    await assertSucceeds(getDoc(doc(db, "joinCodes", "EMBER3")));
+    await assertFails(getDocs(collection(db, "joinCodes")));
+    await assertSucceeds(
+      setDoc(doc(db, "progress", "ava"), own("ava", ava, { classroomId: "c1", classroomName: "Tech 3", joinCode: "EMBER3" })),
+    );
+    await assertFails(
+      setDoc(doc(db, "progress", "ava"), own("ava", ava, { classroomId: "c2", classroomName: "Other", joinCode: "EMBER3" })),
+    );
+    await assertFails(
+      setDoc(doc(db, "progress", "ava"), own("ava", ava, { classroomId: "c1", classroomName: "Tech 3", joinCode: "GUESS1" })),
+    );
+  });
+
+  it("can't add fields, fake an email, or see classes and the teacher list", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    await assertFails(setDoc(doc(db, "progress", "ava"), { ...own("ava", ava), grade: "A" }));
+    await assertFails(setDoc(doc(db, "progress", "ava"), own("ava", { ...ava, email: "carter.weska@cottonwoodclassical.org" })));
+    await assertFails(getDoc(doc(db, "classrooms", "c1")));
+    await assertFails(getDoc(doc(db, "admins", teacher.email)));
+    await assertSucceeds(getDoc(doc(db, "admins", ava.email)));
+    await assertFails(setDoc(doc(db, "admins", ava.email), {}));
+    await assertFails(setDoc(doc(db, "joinCodes", "MINE1"), { classroomId: "c1", name: "x" }));
+  });
+});
+
+describe("the teacher", () => {
+  it("reads every student, makes classes and join codes", async () => {
+    const db = env.authenticatedContext("t", teacher).firestore();
+    await assertSucceeds(getDoc(doc(db, "admins", teacher.email)));
+    await assertSucceeds(getDocs(collection(db, "progress")));
+    await assertSucceeds(getDocs(query(collection(db, "progress"), where("classroomId", "==", "c1"))));
+    await assertSucceeds(setDoc(doc(db, "classrooms", "c2"), { name: "Tech 3B", joinCode: "EMBER4" }));
+    await assertSucceeds(setDoc(doc(db, "joinCodes", "EMBER4"), { classroomId: "c2", name: "Tech 3B" }));
+    await assertSucceeds(getDocs(collection(db, "classrooms")));
+    await assertSucceeds(deleteDoc(doc(db, "progress", "other")));
+  });
+
+  it("an unverified address that looks like the teacher's is not the teacher", async () => {
+    const db = env.authenticatedContext("x", { email: teacher.email, email_verified: false }).firestore();
+    await assertFails(getDocs(collection(db, "progress")));
+    await assertFails(setDoc(doc(db, "joinCodes", "EMBER9"), { classroomId: "c1", name: "x" }));
+  });
+});
