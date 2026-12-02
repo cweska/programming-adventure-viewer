@@ -16,8 +16,10 @@ they show up under *Signed in, not in a class* until they join.
 ## What is saved
 
 One document per student in `progress/{uid}`: name, school email, class, the Intro to Python progress (as one JSON
-text field) and, per campaign module, the furthest part reached and the code there. No grades, no other student
-data. Students can read and write only their own document; only accounts listed in `admins` can read everyone's.
+text field) and, per campaign module, the furthest part reached and the code there. When a student brings in work
+from outside their account (see *Work saved before accounts* below), a short record says when, where from, and how
+many tasks, quizzes and adventures it added (the newest 20 are kept). No grades, no other student data. Students can
+read and write only their own document; only accounts listed in `admins` can read everyone's.
 
 ## One-time setup (about 20 minutes)
 
@@ -55,7 +57,9 @@ project: deploying these rules there would replace that app's rules.
    first), and commit both files.
 
    Deploy the rules before you merge site changes that save new fields. The rules refuse fields they don't know, so
-   until the new rules are deployed, every save from the new site would fail.
+   until the new rules are deployed, every save from the new site would fail. (The import records are one such
+   field. A save that carries one and is refused is sent again without it, so students' work still gets through,
+   but the record is lost.)
 7. **Make yourself the teacher.** *Firestore Database > Start collection*: collection `admins`, document ID your
    school email in lower case (`carter.weska@cottonwoodclassical.org`), one field such as `name` = your name.
    Add another document for any other teacher.
@@ -92,8 +96,38 @@ cd firebase/rules-test && npm install && npm test
 `npm test` first copies the domain from `firebase/school.json` into the rules, and the tests build every school
 address from that file.
 
-## Shared computers
+## Work saved before accounts
 
-A browser keeps one student's progress. When a different student signs in on the same browser, the last student's
-progress is cleared from that browser first (their class copy is safe), and the page reloads with the new student's
-own progress.
+Before class accounts, progress was saved only in each browser, and a student can still work without signing in.
+The first time a student signs in on a browser that holds work nobody has claimed, the site asks before anything
+goes to the class:
+
+> This computer has saved work from before you signed in: Intro to Python: Units 1–3, 14 tasks done; Leylines
+> Awaken: part 5 of 8. Is it yours?
+
+- **Yes, add it to my account**: the work is merged into the student's class copy (nothing either copy has is
+  lost), and the teacher view shows an *Imported* tag under their name with what it added.
+- **No, it isn't mine**: the work is set aside on that computer, and the student starts from their own class copy.
+  The next student who signs in there is asked about it ("Someone set aside saved work on this computer…"). A
+  student who said no isn't asked again. A computer keeps at most 8 set-aside bundles; the oldest goes first.
+- Opening pages or a campaign module without doing anything doesn't count as work, so nobody is asked about that.
+
+**The progress file.** *Your progress* in the account strip has *Download my progress* (a `.json` file with this
+browser's Intro to Python and campaign progress) and *Add progress from a file*. A student can carry work from a
+computer where Google sign-in is blocked, or from home, and add it to their account. A file made by someone else's
+account asks first, and the import record names whose file it was. Adding a file only ever adds work. Signed out,
+the strip still offers *Download my progress*, and with class accounts off it offers *Download a copy of my
+progress*.
+
+## Signing out on shared computers
+
+A browser keeps one student's progress.
+
+- **Sign out** first sends anything not yet saved to the class. Once the class has it all, the browser's copy is
+  cleared and the page reloads with "Signed out. Your work is saved to your class." The next student starts fresh.
+- If the last save can't get through (no internet, or the class isn't taking saves), the student can choose *Sign
+  out anyway*. The work then stays on that computer, and goes to the class the next time that student signs in
+  there.
+- If a student never signs out and a different student signs in on the same browser, the last student's work is
+  set aside for them (not deleted), and the page reloads with the new student's own progress. When the first
+  student signs in there again, their set-aside work comes back without a question.
