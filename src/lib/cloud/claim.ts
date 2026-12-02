@@ -15,62 +15,26 @@ import { PROGRESS_KEY, parseProgress } from "../course/progress";
 import { courseHasWork } from "../course/progress-summary";
 import { STUDENT_SEED_KEY } from "../course/student-seed";
 import { outlineLessons, saveHasWork, type CampaignModuleOutline } from "../lesson/position";
-import { PASSED_PREFIX, PROMPTS_PREFIX, SAVE_PREFIX, parseSave, saveKey, type PlaySave } from "../lesson/save-format";
+import { parseSave, saveKey, type PlaySave } from "../lesson/save-format";
+import { clearStudentStorage, isStudentKey } from "./owner";
 import { mergeIntoBrowser, workFromKeys, type MergeResult } from "./transfer";
 
-/** Which account this browser's saved work belongs to. */
-export const OWNER_KEY = "emberkeep-cloud-owner";
+// Who owns the work, and clearing it, are in owner.ts (the sign-in on every page needs them without zod).
+export {
+  OWNER_KEY,
+  STUDENT_KEYS,
+  STUDENT_PREFIXES,
+  clearOwner,
+  clearStudentStorage,
+  isStudentKey,
+  readOwner,
+  setOwner,
+} from "./owner";
+
 /** Work set aside on this computer for the student it belongs to. Not a student key, so clearing keeps it. */
 export const SET_ASIDE_KEY = "emberkeep-set-aside";
 /** The most bundles one browser keeps. The oldest goes when there are more. */
 export const MAX_SET_ASIDE = 8;
-
-/** Everything in this browser that belongs to one student. */
-export const STUDENT_KEYS: readonly string[] = [PROGRESS_KEY, STUDENT_SEED_KEY, "emberkeep-student"];
-export const STUDENT_PREFIXES: readonly string[] = [SAVE_PREFIX, PROMPTS_PREFIX, PASSED_PREFIX];
-
-export function isStudentKey(key: string): boolean {
-  return STUDENT_KEYS.includes(key) || STUDENT_PREFIXES.some((prefix) => key.startsWith(prefix));
-}
-
-/** Removes one student's saved work from this browser. */
-export function clearStudentStorage(store: Pick<Storage, "length" | "key" | "removeItem">): void {
-  const doomed: string[] = [];
-  for (let index = 0; index < store.length; index += 1) {
-    const key = store.key(index);
-    if (key && isStudentKey(key)) doomed.push(key);
-  }
-  for (const key of doomed) store.removeItem(key);
-}
-
-/** The account this browser's saved work belongs to, or null (nobody yet, or storage blocked). */
-export function readOwner(store: Pick<Storage, "getItem">): string | null {
-  try {
-    return store.getItem(OWNER_KEY) || null;
-  } catch {
-    return null;
-  }
-}
-
-/** False when it couldn't be saved (storage blocked, or the page is reloading after a clear). */
-export function setOwner(store: Pick<Storage, "setItem">, uid: string): boolean {
-  if (browserStorageFrozen()) return false;
-  try {
-    store.setItem(OWNER_KEY, uid);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function clearOwner(store: Pick<Storage, "removeItem">): boolean {
-  try {
-    store.removeItem(OWNER_KEY);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export type BrowserWork = {
   /** True when there is real work, not just pages and modules opened. */

@@ -34,6 +34,7 @@ describe("freezeBrowserStorage", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("starts unfrozen and stays frozen once frozen", async () => {
@@ -75,12 +76,40 @@ describe("freezeBrowserStorage", () => {
     expect(storage.values).toEqual(before);
   });
 
-  it("leaves the browser's own store alone until frozen", async () => {
+  it("lets a store that checks the freeze write until it is frozen", async () => {
     const m = await freshModules();
     const storage = memoryStorage();
     const store = m.createProgressStore(() => storage, { debounceMs: 300, frozen: m.browserStorageFrozen });
     store.update(m.withRead("u/a"));
     vi.advanceTimersByTime(300);
     expect(storage.getItem(m.PROGRESS_KEY)).toContain("u/a");
+  });
+
+  it("stops the page's own course store, which saves as the page closes", async () => {
+    const storage = memoryStorage();
+    const pageListeners: Record<string, (() => void)[]> = {};
+    const listen = (type: string, listener: () => void) => {
+      (pageListeners[type] ??= []).push(listener);
+    };
+    vi.stubGlobal("window", { localStorage: storage, addEventListener: listen, removeEventListener: () => undefined });
+    vi.stubGlobal("document", { visibilityState: "visible", addEventListener: listen });
+    const m = await freshModules();
+    const unsubscribe = m.subscribeCourseProgress(() => undefined);
+    const closePage = () => {
+      for (const listener of pageListeners.pagehide ?? []) listener();
+    };
+
+    m.markRead("u/a");
+    closePage();
+    expect(storage.getItem(m.PROGRESS_KEY)).toContain("u/a");
+
+    // Another student signs in while a change is still waiting: the saves are cleared, then the page reloads.
+    m.markRead("u/b");
+    storage.removeItem(m.PROGRESS_KEY);
+    m.freezeBrowserStorage();
+    closePage();
+    vi.advanceTimersByTime(5000);
+    expect(storage.getItem(m.PROGRESS_KEY)).toBeNull();
+    unsubscribe();
   });
 });

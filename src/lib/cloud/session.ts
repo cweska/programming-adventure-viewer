@@ -5,7 +5,8 @@
  * - After that, Intro to Python and campaign changes go through one save queue (save-queue.ts): at most one write
  *   every 40 seconds, and at once when the tab is hidden or closed, or the student signs out.
  * - A browser keeps one student's progress. When a different student signs in on it, the last student's
- *   progress is cleared from this browser first, so nobody's work ends up in someone else's account.
+ *   progress is cleared from this browser first, so nobody's work ends up in someone else's account. Every tab of
+ *   the site then reloads, so none of them can save the last student's work back.
  */
 import { useSyncExternalStore } from "react";
 import { browserStorageFrozen, freezeBrowserStorage } from "../browser-freeze";
@@ -24,7 +25,15 @@ import {
   type Identity,
   type ProgressDoc,
 } from "./client";
-import { clearStudentStorage, readOwner, setOwner } from "./claim";
+import {
+  OWNER_KEY,
+  clearStudentStorage,
+  isReloadSignal,
+  pageOutOfDate,
+  readOwner,
+  setOwner,
+  tellOtherTabsToReload,
+} from "./owner";
 import { cloudEnabled } from "./config";
 import { isEmptyCourseProgress, mergeCourseProgress } from "./merge";
 import {
@@ -94,6 +103,8 @@ let classHasDoc = false;
 const flushHooks = new Set<() => void>();
 /** A join on its way. Saves wait for it, so they carry the new class and can't put the old one back. */
 let joining: Promise<unknown> = Promise.resolve();
+/** The account whose saves this page read when it opened, or set itself since. See pageOutOfDate. */
+let pageOwner: string | null = null;
 
 function set(patch: Partial<CloudState>) {
   state = { ...state, ...patch };
@@ -108,26 +119,45 @@ function storage(): Storage | null {
   }
 }
 
+/** Starts a fresh page. Nothing this page still holds may be saved in the browser before it goes. */
+function reloadPage() {
+  freezeBrowserStorage();
+  window.location.reload();
+}
+
 /**
- * True when this browser holds another account's progress: it is cleared and the page reloads, so every screen
- * starts from the signed-in student's own class copy. Also true while that reload is on its way.
+ * True when this page can't go on for this student, so it reloads and every screen starts from the signed-in
+ * student's own class copy. That is when this browser holds another account's progress (it is cleared first), or
+ * when another tab already switched this browser to someone else after this page opened. Also true while that
+ * reload is on its way.
  */
 function switchOwner(uid: string): boolean {
   if (browserStorageFrozen()) return true;
   const store = storage();
   if (!store) return false;
   const owner = readOwner(store);
-  if (owner === uid) return false;
+  // Another tab switched this browser to someone else after this page opened. This page still holds the last
+  // student's work, and must not save it.
+  if (pageOutOfDate(pageOwner, owner)) {
+    reloadPage();
+    return true;
+  }
+  if (owner === uid) {
+    pageOwner = uid;
+    return false;
+  }
   try {
     if (owner) clearStudentStorage(store);
   } catch {
     return false;
   }
   if (!setOwner(store, uid)) return false;
+  pageOwner = uid;
   if (!owner) return false;
-  // Saves still waiting on this page are the last student's. Nothing may write them back before the reload.
-  freezeBrowserStorage();
-  window.location.reload();
+  // Saves still waiting on this page, and in the site's other tabs, are the last student's. Nothing may write them
+  // back before the reload.
+  tellOtherTabsToReload(store);
+  reloadPage();
   return true;
 }
 
@@ -325,6 +355,13 @@ async function onIdentity(identity: Identity | null) {
 export function startCloud(): void {
   if (started || !cloudEnabled || typeof window === "undefined") return;
   started = true;
+  const store = storage();
+  pageOwner = store ? readOwner(store) : null;
+  // Another tab cleared or moved this browser's saves, and is reloading. What this page holds is from before.
+  window.addEventListener("storage", (event) => {
+    if (browserStorageFrozen()) return;
+    if (isReloadSignal(event) || (event.key === OWNER_KEY && pageOutOfDate(pageOwner, event.newValue))) reloadPage();
+  });
   watchSignIn((identity) => void onIdentity(identity)).catch(() => {
     set({ status: "signed-out", notice: "Class sign-in couldn't start. Your work still saves on this computer." });
   });

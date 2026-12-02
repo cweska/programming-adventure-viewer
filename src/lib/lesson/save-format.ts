@@ -1,16 +1,11 @@
 /**
  * How a campaign module's play is saved in this browser (localStorage "emberkeep-autosave:<moduleId>").
- * Only zod here: the class sign-in and the progress file read saves on every page, and must not pull in the
- * lessons or the Player.
+ * Only zod here: the class sign-in and the progress file read saves, and must not pull in the lessons or the
+ * Player. The key names are in save-keys.ts, which has no zod, for code that only clears saves.
  */
 import { z } from "zod";
 
-/** The saved play of one module. */
-export const SAVE_PREFIX = "emberkeep-autosave:";
-/** The last prompt typed in each conversation part of one module (only ever kept in this browser). */
-export const PROMPTS_PREFIX = "emberkeep-prompts:";
-/** The code that passed each part of one module. Later parts can build on it. */
-export const PASSED_PREFIX = "emberkeep-passed:";
+export { PASSED_PREFIX, PROMPTS_PREFIX, SAVE_PREFIX, saveKey } from "./save-keys";
 
 // Parts and lessons are saved by id, not position, so a save still opens after a lesson is edited.
 export const playSaveSchema = z.object({
@@ -27,10 +22,6 @@ export const playSaveSchema = z.object({
 });
 
 export type PlaySave = z.infer<typeof playSaveSchema>;
-
-export function saveKey(moduleId: string): string {
-  return `${SAVE_PREFIX}${moduleId}`;
-}
 
 /** The save, or null when it is missing, broken, or belongs to another module. Never throws. */
 export function parseSave(raw: string | null, moduleId: string): PlaySave | null {

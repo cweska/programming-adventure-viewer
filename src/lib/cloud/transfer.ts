@@ -3,7 +3,8 @@
  * computer or another one. The same merge also brings back work that was set aside on a shared computer.
  *
  * Adding work never takes any away. The course is merged (a task done anywhere stays done), a module's save is
- * replaced only when the added one is further along, and remembered prompts and passing code only fill gaps.
+ * replaced only when the added one is further along (or at the same place, when this browser's save holds no work),
+ * and remembered prompts and passing code only fill gaps.
  */
 import { browserStorageFrozen } from "../browser-freeze";
 import type { CourseProgress } from "../course/contracts";
@@ -48,7 +49,7 @@ export type MergeResult = {
   /** The course as this browser has it now. */
   course: CourseProgress;
   courseChanged: boolean;
-  /** Modules whose save was replaced, because the added one was further along. */
+  /** Modules whose save was replaced, because the added one was further along or this browser's held no work. */
   modules: string[];
   /** Remembered prompts and passing code that gained parts. */
   extras: string[];
@@ -200,7 +201,11 @@ function planMerge(
     if (!addedAt || !saveHasWork(added, lessons)) continue;
     const own = parseSave(store.getItem(saveKey(module.id)), module.id);
     const ownAt = own ? positionFromSave(own, lessons) : null;
-    if (ownAt && !isAhead(addedAt, ownAt, lessons)) continue;
+    if (own && ownAt && !isAhead(addedAt, ownAt, lessons)) {
+      // At the same place, a save from only opening the module gives way to one with passed parts or typed code.
+      const samePlace = !isAhead(ownAt, addedAt, lessons);
+      if (!samePlace || saveHasWork(own, lessons)) continue;
+    }
     writes.push([saveKey(module.id), JSON.stringify(added)]);
     modules.push(module.id);
   }

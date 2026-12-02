@@ -260,6 +260,20 @@ describe("mergeIntoBrowser", () => {
     }
   });
 
+  it("replaces a save from only opening the module with one at the same place that holds work", () => {
+    const opened = saveAt(0);
+    const passed = { ...saveAt(0), passed: [parts[0].id], code: { [parts[0].id]: "print('mine')" } };
+    const store = memoryStorage({ [SAVE_KEY]: JSON.stringify(opened) });
+    expect(mergeIntoBrowser(store, fileWith({ campaign: { [MODULE]: passed } }), outline)?.modules).toEqual([MODULE]);
+    expect(JSON.parse(store.getItem(SAVE_KEY) ?? "")).toEqual(passed);
+
+    // Code typed in this browser at the same place stays.
+    const typed = { ...saveAt(0), code: { [parts[0].id]: "print('this computer')" } };
+    const own = memoryStorage({ [SAVE_KEY]: JSON.stringify(typed) });
+    expect(mergeIntoBrowser(own, fileWith({ campaign: { [MODULE]: passed } }), outline)?.modules).toEqual([]);
+    expect(JSON.parse(own.getItem(SAVE_KEY) ?? "")).toEqual(typed);
+  });
+
   it("replaces a broken or unopenable save, but never adds one without work", () => {
     const broken = memoryStorage({ [SAVE_KEY]: "{broken" });
     expect(mergeIntoBrowser(broken, fileWith({ campaign: { [MODULE]: saveAt(2) } }), outline)?.modules).toEqual([
