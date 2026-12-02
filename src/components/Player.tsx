@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { mergeFeatures } from "../lib/game/state";
+import { browserStorageFrozen } from "../lib/browser-freeze";
 import {
   browserStorage,
   isAhead,
@@ -9,9 +10,10 @@ import {
   restoreSave,
   saveFrom,
   writeSave,
-  type PlayPosition,
   type PlaySave,
 } from "../lib/lesson/autosave";
+import { positionFromSave, shouldReport, type CampaignPosition } from "../lib/lesson/position";
+import { PASSED_PREFIX, PROMPTS_PREFIX } from "../lib/lesson/save-format";
 import { emberkeepModule } from "../lib/lesson/emberkeep";
 import { findModule } from "../lib/lesson/modules";
 import {
@@ -68,8 +70,6 @@ import { Theater } from "./Theater";
 
 const PREVIEW_STORAGE_KEY = "emberkeep-preview";
 const STUDENT_STORAGE_KEY = "emberkeep-student";
-const PROMPTS_STORAGE_PREFIX = "emberkeep-prompts:";
-const PASSED_STORAGE_PREFIX = "emberkeep-passed:";
 /** How long a student works on a coding part before "Show solution" appears. */
 export const SOLUTION_DELAY_MS = 5 * 60 * 1000;
 const AUTOSAVE_DELAY_MS = 400;
@@ -214,8 +214,10 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
 
   function rememberPassedCode(beatId: string, source: string) {
     passedCodeRef.current = { ...passedCodeRef.current, [beatId]: source };
+    // The page is reloading after this browser's saves were cleared: this belongs to the student who left.
+    if (browserStorageFrozen()) return;
     try {
-      localStorage.setItem(`${PASSED_STORAGE_PREFIX}${moduleRef.current.id}`, JSON.stringify(passedCodeRef.current));
+      localStorage.setItem(`${PASSED_PREFIX}${moduleRef.current.id}`, JSON.stringify(passedCodeRef.current));
     } catch {
       // Without storage, later parts fall back to the answer key that ships with them.
     }
@@ -393,13 +395,13 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(`${PROMPTS_STORAGE_PREFIX}${moduleRef.current.id}`);
+      const saved = localStorage.getItem(`${PROMPTS_PREFIX}${moduleRef.current.id}`);
       if (saved) setPrompts(JSON.parse(saved) as Record<string, string>);
     } catch {
       // Remembered prompts are a convenience; the scene works without them.
     }
     try {
-      const passed = localStorage.getItem(`${PASSED_STORAGE_PREFIX}${moduleRef.current.id}`);
+      const passed = localStorage.getItem(`${PASSED_PREFIX}${moduleRef.current.id}`);
       if (passed) passedCodeRef.current = JSON.parse(passed) as Record<string, string>;
     } catch {
       passedCodeRef.current = {};
@@ -413,8 +415,9 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
   function rememberPrompt(beatId: string, text: string) {
     setPrompts((previous) => {
       const next = { ...previous, [beatId]: text };
+      if (browserStorageFrozen()) return next;
       try {
-        localStorage.setItem(`${PROMPTS_STORAGE_PREFIX}${moduleRef.current.id}`, JSON.stringify(next));
+        localStorage.setItem(`${PROMPTS_PREFIX}${moduleRef.current.id}`, JSON.stringify(next));
       } catch {
         // Storage can be unavailable; the prompt still shows for this visit.
       }
@@ -500,31 +503,30 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     if (pastStart) setResumed(true);
   }
 
-  // The furthest part this student reached in the lesson on screen.
-  function frontierPart(module: Module, isPreview: boolean) {
-    const current = lessonsFor(module, isPreview).find((item) => item.id === lessonIdRef.current);
-    if (!current || current.beats.length === 0) return null;
-    const index = Math.min(Math.max(navRef.current.index, frontierRef.current), current.beats.length - 1);
-    return { lesson: current, index, part: current.beats[index] };
-  }
-
-  function localPosition(module: Module, isPreview: boolean): PlayPosition | null {
-    const reached = frontierPart(module, isPreview);
-    if (!reached) return null;
-    return { lessonId: reached.lesson.id, beatId: reached.part.id, completed: completedRef.current };
+  // The furthest part this student reached in the lesson on screen. It is worked out from what the autosave would
+  // keep, the same way the class sign-in reads a save (positionFromSave), so both always agree.
+  function localPosition(module: Module, isPreview: boolean): CampaignPosition | null {
+    const visible = lessonsFor(module, isPreview);
+    const current = visible.find((item) => item.id === lessonIdRef.current);
+    if (!current) return null;
+    const save = saveFrom({
+      moduleId: module.id,
+      lesson: current,
+      nav: navRef.current,
+      completed: completedRef.current,
+      frontier: frontierRef.current,
+    });
+    return positionFromSave(save, visible);
   }
 
   // Tells the class how far this browser got, for play saved here before the student joined.
   function reportLocalProgress(module: Module, isPreview: boolean) {
-    const reached = frontierPart(module, isPreview);
-    if (!reached) return;
-    void persist({
-      status: completedRef.current ? "completed" : "in_progress",
-      lessonId: reached.lesson.id,
-      beatId: reached.part.id,
-      latestCode: navRef.current.code[reached.index] ?? "",
-      index: reached.index,
-    });
+    const local = localPosition(module, isPreview);
+    if (!local) return;
+    const current = lessonsFor(module, isPreview).find((item) => item.id === local.lessonId);
+    const index = current ? current.beats.findIndex((item) => item.id === local.beatId) : -1;
+    if (index < 0) return;
+    void persist({ ...local, index });
   }
 
   // The class now knows this student: show the class's saved place, or tell the class where this browser got to.
@@ -533,7 +535,6 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     setStudent(session);
     const visible = lessonsFor(module, isPreview);
     const local = localPosition(module, isPreview);
-    const start = visible[0]?.beats[0] ? { lessonId: visible[0].id, beatId: visible[0].beats[0].id } : null;
     // A save restored in this browser wins a tie: it has the code for every part, not just one.
     const keepLocal = restoredFromSaveRef.current;
     if (
@@ -541,10 +542,9 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
       (!local || isAhead(progress, local, visible) || (!keepLocal && !isAhead(local, progress, visible)))
     ) {
       applyProgress(progress, module, isPreview);
-    } else if (local) {
+    } else if (shouldReport(local, progress, visible)) {
       // Played here before joining: bring the class report up to where the student is.
-      const known = progress ?? start;
-      if (!known || isAhead(local, known, visible)) reportLocalProgress(module, isPreview);
+      reportLocalProgress(module, isPreview);
     }
   }
 
@@ -609,10 +609,12 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
         classroomId: body.student.classroomId,
         joinCode: codeValue.trim(),
       };
-      localStorage.setItem(
-        STUDENT_STORAGE_KEY,
-        JSON.stringify({ displayName: session.displayName, joinCode: session.joinCode }),
-      );
+      if (!browserStorageFrozen()) {
+        localStorage.setItem(
+          STUDENT_STORAGE_KEY,
+          JSON.stringify({ displayName: session.displayName, joinCode: session.joinCode }),
+        );
+      }
       adoptStudent(session, body.progress ?? null, module, isPreview);
     } catch {
       setJoinError("Could not join that classroom.");
@@ -694,6 +696,8 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     const save = pendingSaveRef.current;
     if (!save) return;
     pendingSaveRef.current = null;
+    // The page is reloading after this browser's saves were cleared or moved: writing now would put them back.
+    if (browserStorageFrozen()) return;
     const storage = browserStorage();
     setSaveStatus(storage && writeSave(storage, save) ? "saved" : "failed");
   }

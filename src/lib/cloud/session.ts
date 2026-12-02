@@ -8,6 +8,7 @@
  *   progress is cleared from this browser first, so nobody's work ends up in someone else's account.
  */
 import { useSyncExternalStore } from "react";
+import { browserStorageFrozen, freezeBrowserStorage } from "../browser-freeze";
 import type { CourseProgress } from "../course/contracts";
 import { getCourseProgress, replaceCourseProgress, subscribeCourseProgress, parseProgress } from "../course/progress";
 import {
@@ -23,6 +24,7 @@ import {
   type Identity,
   type ProgressDoc,
 } from "./client";
+import { clearStudentStorage, readOwner, setOwner } from "./claim";
 import { cloudEnabled } from "./config";
 import { isEmptyCourseProgress, mergeCourseProgress } from "./merge";
 import {
@@ -59,11 +61,6 @@ const NO_PLACEMENT: Placement = { classroomId: "", classroomName: "", joinCode: 
 export const SIGN_OUT_WAIT_MS = 8000;
 /** A save with no answer for this long shows as not saved yet. Offline, it waits for the internet without failing. */
 export const SLOW_SAVE_MS = 15_000;
-/** Which account this browser's saved progress belongs to. */
-export const OWNER_KEY = "emberkeep-cloud-owner";
-/** Everything in this browser that belongs to one student (cleared when another student signs in here). */
-const STUDENT_KEYS = ["intro-python:v1", "intro-python:seed", "emberkeep-student"];
-const STUDENT_PREFIXES = ["emberkeep-autosave:", "emberkeep-prompts:", "emberkeep-passed:"];
 /** Shown when the class's rules turn saves away (for example, new rules aren't deployed yet). */
 const SAVES_REFUSED =
   "Your class isn't taking saves right now. Your work is safe on this computer. Tell your teacher.";
@@ -111,38 +108,25 @@ function storage(): Storage | null {
   }
 }
 
-/** Removes one student's saved play from this browser. Exported for tests. */
-export function clearStudentStorage(store: Pick<Storage, "length" | "key" | "removeItem">): void {
-  const doomed: string[] = [];
-  for (let index = 0; index < store.length; index += 1) {
-    const key = store.key(index);
-    if (!key) continue;
-    if (STUDENT_KEYS.includes(key) || STUDENT_PREFIXES.some((prefix) => key.startsWith(prefix))) doomed.push(key);
-  }
-  for (const key of doomed) store.removeItem(key);
-}
-
 /**
  * True when this browser holds another account's progress: it is cleared and the page reloads, so every screen
- * starts from the signed-in student's own class copy.
+ * starts from the signed-in student's own class copy. Also true while that reload is on its way.
  */
 function switchOwner(uid: string): boolean {
+  if (browserStorageFrozen()) return true;
   const store = storage();
   if (!store) return false;
-  let owner: string | null = null;
-  try {
-    owner = store.getItem(OWNER_KEY);
-  } catch {
-    return false;
-  }
+  const owner = readOwner(store);
   if (owner === uid) return false;
   try {
     if (owner) clearStudentStorage(store);
-    store.setItem(OWNER_KEY, uid);
   } catch {
     return false;
   }
+  if (!setOwner(store, uid)) return false;
   if (!owner) return false;
+  // Saves still waiting on this page are the last student's. Nothing may write them back before the reload.
+  freezeBrowserStorage();
   window.location.reload();
   return true;
 }

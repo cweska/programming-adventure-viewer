@@ -6,6 +6,7 @@
  * When storage is blocked it lives in memory for this visit.
  */
 import { useSyncExternalStore } from "react";
+import { browserStorageFrozen } from "../browser-freeze";
 
 export const STUDENT_SEED_KEY = "intro-python:seed";
 
@@ -33,7 +34,8 @@ export function studentSeed(): string {
   if (!seed || !/^[0-9a-z]{4,40}$/.test(seed)) {
     seed = freshSeed();
     try {
-      window.localStorage.setItem(STUDENT_SEED_KEY, seed);
+      // Not while the page reloads after clearing a student's saves: the next page makes its own.
+      if (!browserStorageFrozen()) window.localStorage.setItem(STUDENT_SEED_KEY, seed);
     } catch {
       // Storage blocked: the seed lives in memory for this visit.
     }

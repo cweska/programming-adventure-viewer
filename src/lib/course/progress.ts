@@ -11,6 +11,7 @@
  *  - Everything is keyed by id, so editing content never breaks a save. Status is derived, never stored.
  */
 import { useSyncExternalStore } from "react";
+import { browserStorageFrozen } from "../browser-freeze";
 import type {
   CourseProgress,
   CourseSettings,
@@ -418,9 +419,14 @@ export type ProgressStore = {
 
 export function createProgressStore(
   getStorage: () => ProgressStorage | null,
-  options: { debounceMs?: number } = {},
+  options: {
+    debounceMs?: number;
+    /** True once the page is about to reload after clearing a student's saves: nothing more is written. */
+    frozen?: () => boolean;
+  } = {},
 ): ProgressStore {
   const debounceMs = options.debounceMs ?? SAVE_DEBOUNCE_MS;
+  const frozen = options.frozen ?? (() => false);
   let storage: ProgressStorage | null = null;
   let current: CourseProgress | null = null;
   let saveWorks = true;
@@ -491,6 +497,11 @@ export function createProgressStore(
     }
     if (!dirty || current === null) return;
     dirty = false;
+    if (frozen()) {
+      // The page is reloading after this browser's saves were cleared or moved: writing now would put them back.
+      pending = [];
+      return;
+    }
     const changed = rebase();
     pending = [];
     if (storage) {
@@ -576,7 +587,7 @@ export function createProgressStore(
 /* The browser's store and its hooks                                                                 */
 /* ------------------------------------------------------------------------------------------------ */
 
-const store = createProgressStore(browserProgressStorage);
+const store = createProgressStore(browserProgressStorage, { frozen: browserStorageFrozen });
 const SERVER_SNAPSHOT: CourseProgress = Object.freeze(emptyProgress()) as CourseProgress;
 let windowListeners = false;
 

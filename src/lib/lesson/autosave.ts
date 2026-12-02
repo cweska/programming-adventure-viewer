@@ -1,33 +1,13 @@
-import { z } from "zod";
 import type { KeyValueStorage } from "../classroom/local-store";
 import { navigationFromSave, type PartNavigation } from "./navigation";
 import { starterFor } from "./progression";
+import { parseSave, saveKey, type PlaySave } from "./save-format";
 import type { Lesson } from "./schema";
 
-const SAVE_PREFIX = "emberkeep-autosave:";
-
-// Parts and lessons are saved by id, not position, so a save still opens after a lesson is edited.
-const playSaveSchema = z.object({
-  version: z.literal(1),
-  moduleId: z.string().min(1),
-  lessonId: z.string().min(1),
-  beatId: z.string().min(1),
-  reachedBeatId: z.string().min(1),
-  frontierBeatId: z.string().min(1),
-  completed: z.boolean(),
-  passed: z.array(z.string()),
-  code: z.record(z.string()),
-  savedAt: z.string(),
-});
-
-export type PlaySave = z.infer<typeof playSaveSchema>;
-
-export type PlayPosition = {
-  lessonId: string;
-  beatId: string;
-  status?: "in_progress" | "completed";
-  completed?: boolean;
-};
+// The save format and positions live in small modules of their own, so the class sign-in can read saves on every
+// page. They are re-exported here, so the Player and older imports keep working.
+export { parseSave, playSaveSchema, saveKey, type PlaySave } from "./save-format";
+export { isAhead, type PlayPosition } from "./position";
 
 export type RestoredPlay = {
   lessonIndex: number;
@@ -35,10 +15,6 @@ export type RestoredPlay = {
   completed: boolean;
   frontier: number;
 };
-
-export function saveKey(moduleId: string): string {
-  return `${SAVE_PREFIX}${moduleId}`;
-}
 
 function clampIndex(index: number, count: number): number {
   return Math.min(Math.max(index, 0), Math.max(count - 1, 0));
@@ -99,17 +75,6 @@ export function restoreSave(save: PlaySave, lessons: Lesson[]): RestoredPlay | n
   };
 }
 
-export function parseSave(raw: string | null, moduleId: string): PlaySave | null {
-  if (!raw) return null;
-  try {
-    const parsed = playSaveSchema.safeParse(JSON.parse(raw));
-    if (!parsed.success || parsed.data.moduleId !== moduleId) return null;
-    return parsed.data;
-  } catch {
-    return null;
-  }
-}
-
 export function readSave(storage: KeyValueStorage, moduleId: string): PlaySave | null {
   try {
     return parseSave(storage.getItem(saveKey(moduleId)), moduleId);
@@ -133,26 +98,4 @@ export function browserStorage(): KeyValueStorage | null {
   } catch {
     return null;
   }
-}
-
-function rank(position: PlayPosition, lessons: Lesson[]): [number, number, number] | null {
-  const lessonIndex = lessons.findIndex((lesson) => lesson.id === position.lessonId);
-  if (lessonIndex < 0) return null;
-  const beatIndex = lessons[lessonIndex].beats.findIndex((beat) => beat.id === position.beatId);
-  if (beatIndex < 0) return null;
-  const completed = position.completed === true || position.status === "completed";
-  return [lessonIndex, beatIndex, completed ? 1 : 0];
-}
-
-// True when `ahead` is further through the module than `behind`. A position that is no longer in the
-// module is never ahead, and anything that is still in the module is ahead of one that is not.
-export function isAhead(ahead: PlayPosition, behind: PlayPosition, lessons: Lesson[]): boolean {
-  const left = rank(ahead, lessons);
-  if (!left) return false;
-  const right = rank(behind, lessons);
-  if (!right) return true;
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return left[index] > right[index];
-  }
-  return false;
 }
