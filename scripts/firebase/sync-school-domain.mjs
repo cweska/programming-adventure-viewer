@@ -65,10 +65,17 @@ function readDomain(file) {
     fail(`${shown(file)} isn't valid JSON.`);
   }
   const raw = data && typeof data === "object" ? data.domain : undefined;
-  // Cleaned the same way as SCHOOL_DOMAIN in src/lib/cloud/config.ts.
   const domain = typeof raw === "string" ? raw.trim().toLowerCase().replace(/^@/, "") : "";
   if (domain.length > 253 || !HOSTNAME.test(domain)) {
     fail(`${shown(file)} needs "domain" set to the school's Google domain, like "cottonwoodclassical.org".`);
+  }
+  // The rules tests and school.test.ts read the file as it is, so it must hold the exact domain, not just one
+  // that cleans up to it.
+  if (raw !== domain) {
+    fail(
+      `${shown(file)} has "domain": ${JSON.stringify(raw)}. ` +
+        `Write it as "${domain}": lower case, no "@" or spaces.`,
+    );
   }
   return domain;
 }

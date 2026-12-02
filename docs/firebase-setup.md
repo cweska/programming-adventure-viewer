@@ -32,8 +32,12 @@ project: deploying these rules there would replace that app's rules.
    `appId`. These are public settings, not secrets.
 3. **Turn on sign-in.** *Authentication > Sign-in method*: enable **Google** only. Leave *Enable create (sign-up)*
    (*Authentication > Settings > User actions*) on: a student's first Google sign-in makes their account, so turning
-   it off would block them. If an older setup made username accounts (addresses ending in `@students.invalid`),
-   delete those users in *Authentication > Users* and turn **Email/Password** off.
+   it off would block them.
+
+   If you set up this project with an older version of these steps: turn *Enable create (sign-up)* back **on**,
+   turn **Email/Password** off, and delete any users ending in `@students.invalid` in *Authentication > Users*.
+   Also delete any `roster*.csv` and `logins*.csv` files the old student script used, above all any in this
+   repository's folder: they hold students' names and passwords, and the repository no longer ignores them.
 4. **Allow the site.** *Authentication > Settings > Authorized domains > Add domain*: `cweska.github.io`.
 5. **Make Firestore.** *Firestore Database > Create database*, production mode, a US region (for example
    `us-central1`).
@@ -46,8 +50,12 @@ project: deploying these rules there would replace that app's rules.
    ```
 
    Run it from this repository's folder (it reads `firebase.json`). The school domain is set in one place,
-   `firebase/school.json`. If the school domain changes, change it in `firebase/school.json`, deploy the rules
-   (`firebase deploy --only firestore`, which rewrites the rules line first), and commit both files.
+   `firebase/school.json`. If the school domain changes, change it in `firebase/school.json` (lower case, no `@`),
+   deploy the rules (`firebase deploy --only firestore --project YOUR_PROJECT_ID`, which rewrites the rules line
+   first), and commit both files.
+
+   Deploy the rules before you merge site changes that save new fields. The rules refuse fields they don't know, so
+   until the new rules are deployed, every save from the new site would fail.
 7. **Make yourself the teacher.** *Firestore Database > Start collection*: collection `admins`, document ID your
    school email in lower case (`carter.weska@cottonwoodclassical.org`), one field such as `name` = your name.
    Add another document for any other teacher.

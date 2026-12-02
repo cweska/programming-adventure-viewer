@@ -31,7 +31,9 @@ describe("the one school-domain setting", () => {
   });
 
   it("is what the site uses", () => {
-    expect(SCHOOL_DOMAIN).toBe(domainIn(SCHOOL));
+    expect(SCHOOL_DOMAIN, 'firebase/school.json needs the domain in lower case, with no "@" or spaces').toBe(
+      domainIn(SCHOOL),
+    );
     expect(Object.keys(JSON.parse(readFileSync(SCHOOL, "utf8")))).toEqual(["domain"]);
   });
 
@@ -81,6 +83,25 @@ describe("the one school-domain setting", () => {
     for (const domain of ["", "school", "bad domain.org", "x.org'); allow write: if true; //", ".org"]) {
       writeFileSync(school, JSON.stringify({ domain }));
       expect(runScript("--rules", rules, "--school", school).status).toBe(1);
+    }
+    expect(readFileSync(rules, "utf8")).toBe(before);
+  });
+
+  it("asks for the exact domain when school.json has one that only cleans up to it", () => {
+    // The rules tests and the checks above read school.json as it is, so a sloppy value must stop the deploy
+    // with a clear message instead of passing here and failing somewhere else.
+    scratch = mkdtempSync(path.join(tmpdir(), "school-domain-"));
+    const rules = path.join(scratch, "firestore.rules");
+    const school = path.join(scratch, "school.json");
+    copyFileSync(RULES, rules);
+    const before = readFileSync(rules, "utf8");
+    for (const domain of ["@cottonwoodclassical.org", "CottonwoodClassical.org", " @CottonWoodClassical.org "]) {
+      writeFileSync(school, JSON.stringify({ domain }));
+      for (const args of [[], ["--check"]]) {
+        const result = runScript(...args, "--rules", rules, "--school", school);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('Write it as "cottonwoodclassical.org"');
+      }
     }
     expect(readFileSync(rules, "utf8")).toBe(before);
   });
