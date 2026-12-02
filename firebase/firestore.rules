@@ -5,16 +5,11 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // The school's Google Workspace domain. Keep it in step with NEXT_PUBLIC_SCHOOL_DOMAIN.
+    // The school's Google Workspace domain comes from firebase/school.json. Don't edit it here by hand:
+    // scripts/firebase/sync-school-domain.mjs rewrites the domain line below from it before every deploy.
     function schoolAccount() {
       return request.auth.token.email_verified == true
         && request.auth.token.email.lower().matches('.*@cottonwoodclassical[.]org$');
-    }
-
-    // Username accounts are made only by the teacher's script (scripts/firebase/create-students.mjs),
-    // which sets this claim. An account someone makes for themselves never has it.
-    function usernameAccount() {
-      return request.auth.token.get('student', false) == true;
     }
 
     function signedIn() {
@@ -29,8 +24,9 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()));
     }
 
+    // Students sign in only with their school Google account.
     function isStudent() {
-      return signedIn() && (schoolAccount() || usernameAccount());
+      return signedIn() && schoolAccount();
     }
 
     // Teachers are listed by hand in the console (admins/{email}). A signed-in account may check only itself.

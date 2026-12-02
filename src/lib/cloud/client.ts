@@ -13,7 +13,7 @@ import type { FirebaseApp } from "firebase/app";
 import type { Auth, User } from "firebase/auth";
 import type { Firestore } from "firebase/firestore";
 import type { CourseProgress } from "../course/contracts";
-import { cloudConfig, normalizeJoinCode, isValidJoinCode, STUDENT_LOGIN_DOMAIN, usernameEmail } from "./config";
+import { cloudConfig, normalizeJoinCode, isValidJoinCode, SCHOOL_DOMAIN } from "./config";
 import { summarizeCourse, type CourseSummary } from "./merge";
 
 export type CampaignRow = {
@@ -89,18 +89,11 @@ export type Identity = {
   uid: string;
   email: string;
   displayName: string;
-  /** Set for a username account made by the teacher's script. */
-  username: string | null;
-  /** May save progress: a school Google account, or a username account the teacher made. */
+  /** May save progress: a Google account on the school's domain, with an address Google has checked. */
   student: boolean;
   /** Listed in admins/{email}: sees every student's progress. */
   teacher: boolean;
 };
-
-export function usernameOf(email: string): string | null {
-  const suffix = `@${STUDENT_LOGIN_DOMAIN}`;
-  return email.toLowerCase().endsWith(suffix) ? email.slice(0, -suffix.length) : null;
-}
 
 /** Whether an email belongs to the school's Google Workspace (the rules check the same thing). */
 export function onSchoolDomain(email: string, domain: string): boolean {
@@ -109,10 +102,8 @@ export function onSchoolDomain(email: string, domain: string): boolean {
 
 async function identityOf(sdk: Sdk, user: User): Promise<Identity> {
   const email = (user.email ?? "").toLowerCase();
-  const token = await sdk.authLib.getIdTokenResult(user);
-  const username = usernameOf(email);
-  const domain = cloudConfig?.schoolDomain ?? "";
-  const student = token.claims.student === true || (user.emailVerified && onSchoolDomain(email, domain));
+  // The rules check the same two things, so the browser never offers a save the class would refuse.
+  const student = user.emailVerified && onSchoolDomain(email, SCHOOL_DOMAIN);
   let teacher = false;
   if (email) {
     try {
@@ -122,8 +113,8 @@ async function identityOf(sdk: Sdk, user: User): Promise<Identity> {
       teacher = false;
     }
   }
-  const displayName = (user.displayName ?? "").trim() || username || email.split("@")[0] || "Student";
-  return { uid: user.uid, email, displayName, username, student, teacher };
+  const displayName = (user.displayName ?? "").trim() || email.split("@")[0] || "Student";
+  return { uid: user.uid, email, displayName, student, teacher };
 }
 
 export async function watchSignIn(listener: (identity: Identity | null) => void): Promise<() => void> {
@@ -140,15 +131,11 @@ export async function watchSignIn(listener: (identity: Identity | null) => void)
 export async function signInWithSchoolGoogle(): Promise<void> {
   const sdk = await firebaseSdk();
   const provider = new sdk.authLib.GoogleAuthProvider();
+  // `hd` only narrows Google's account list to school accounts. The rules are what keep other accounts out.
   const params: Record<string, string> = { prompt: "select_account" };
-  if (cloudConfig?.schoolDomain) params.hd = cloudConfig.schoolDomain;
+  if (SCHOOL_DOMAIN) params.hd = SCHOOL_DOMAIN;
   provider.setCustomParameters(params);
   await sdk.authLib.signInWithPopup(sdk.auth, provider);
-}
-
-export async function signInWithUsername(username: string, password: string): Promise<void> {
-  const sdk = await firebaseSdk();
-  await sdk.authLib.signInWithEmailAndPassword(sdk.auth, usernameEmail(username), password);
 }
 
 export async function signOutOfClass(): Promise<void> {
@@ -160,11 +147,6 @@ export async function signOutOfClass(): Promise<void> {
 export function signInMessage(error: unknown): string {
   const code = typeof error === "object" && error && "code" in error ? String((error as { code: unknown }).code) : "";
   switch (code) {
-    case "auth/invalid-credential":
-    case "auth/wrong-password":
-    case "auth/user-not-found":
-    case "auth/invalid-email":
-      return "That username and password don't match. Check them on your card and try again.";
     case "auth/too-many-requests":
       return "Too many tries. Wait a minute, then try again.";
     case "auth/popup-closed-by-user":
@@ -176,6 +158,12 @@ export function signInMessage(error: unknown): string {
       return "No internet connection. Check the Wi-Fi, then try again.";
     case "auth/unauthorized-domain":
       return "This site isn't allowed to sign in yet. Tell your teacher.";
+    // Google sign-in is off in the Firebase project, or new accounts aren't allowed to sign up.
+    case "auth/admin-restricted-operation":
+    case "auth/operation-not-allowed":
+      return "This site isn't set up for sign-in yet. Tell your teacher.";
+    case "auth/user-disabled":
+      return "This account is turned off. Tell your teacher.";
     default:
       return "Sign-in didn't work. Try again, or tell your teacher.";
   }

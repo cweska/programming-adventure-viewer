@@ -2,15 +2,12 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { cloudConfig, cloudEnabled } from "../../lib/cloud/config";
-import { joinWithCode, signInGoogle, signInUsername, signOut, useCloud } from "../../lib/cloud/session";
+import { cloudEnabled, SCHOOL_DOMAIN } from "../../lib/cloud/config";
+import { joinWithCode, signInGoogle, signOut, useCloud } from "../../lib/cloud/session";
 
 /** The sign-in strip under the site header. Renders nothing on a site built without Firebase settings. */
 export function AccountBar() {
   const cloud = useCloud();
-  const [open, setOpen] = useState(false);
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,10 +20,6 @@ export function AccountBar() {
     const message = await action();
     setBusy(false);
     setError(message);
-    if (!message) {
-      setOpen(false);
-      setPassword("");
-    }
   }
 
   if (cloud.status === "loading") {
@@ -40,54 +33,12 @@ export function AccountBar() {
   if (cloud.status === "signed-out") {
     return (
       <section className="account-bar" aria-label="Class account" data-testid="account-bar">
-        {open ? (
-          <div className="account-signin">
-            <button type="button" disabled={busy} onClick={() => void run(signInGoogle)} data-testid="signin-google">
-              Sign in with your school Google account
-            </button>
-            <p className="account-or">or use the username and password from your teacher</p>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void run(() => signInUsername(username, password));
-              }}
-            >
-              <label>
-                Username
-                <input
-                  aria-label="Username"
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  aria-label="Password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </label>
-              <button type="submit" disabled={busy}>
-                {busy ? "Signing in…" : "Sign in"}
-              </button>
-              <button type="button" className="account-quiet" onClick={() => setOpen(false)}>
-                Not now
-              </button>
-            </form>
-          </div>
-        ) : (
-          <p className="account-line">
-            <span>Sign in so your progress saves to your class.</span>
-            <button type="button" onClick={() => setOpen(true)} data-testid="signin-open">
-              Sign in
-            </button>
-          </p>
-        )}
+        <p className="account-line">
+          <span>Sign in with your school Google account so your progress saves to your class.</span>
+          <button type="button" disabled={busy} onClick={() => void run(signInGoogle)} data-testid="signin-google">
+            Sign in with Google
+          </button>
+        </p>
         {error || cloud.notice ? (
           <p className="join-error" role="alert">
             {error || cloud.notice}
@@ -146,8 +97,8 @@ export function AccountBar() {
           {error || cloud.notice}
         </p>
       ) : null}
-      {identity && !identity.student && !identity.teacher && cloudConfig?.schoolDomain ? (
-        <p className="local-note">Use an account that ends in @{cloudConfig.schoolDomain}.</p>
+      {identity && !identity.student && !identity.teacher && SCHOOL_DOMAIN ? (
+        <p className="local-note">Use an account that ends in @{SCHOOL_DOMAIN}.</p>
       ) : null}
     </section>
   );

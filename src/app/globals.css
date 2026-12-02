@@ -1685,8 +1685,6 @@ button:disabled {
   font-size: 0.92rem;
 }
 
-.account-signin,
-.account-signin form,
 .account-join {
   display: flex;
   flex-wrap: wrap;
@@ -1694,23 +1692,11 @@ button:disabled {
   align-items: flex-end;
 }
 
-.account-signin {
-  flex-direction: column;
-  align-items: flex-start;
-}
-
-.account-signin label,
 .account-join label,
 .teacher-form label {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 0.92rem;
-}
-
-.account-or {
-  margin: 0;
-  color: var(--metal);
   font-size: 0.92rem;
 }
 

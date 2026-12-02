@@ -6,20 +6,18 @@ exactly as before: progress stays in each browser.
 
 ## How students sign in
 
-- **School Google account (recommended).** The student presses *Sign in with your school Google account*. Nothing
-  has to be made ahead of time: the first sign-in makes their record.
-- **Username and password (backup).** For a student whose Google sign-in is blocked. The teacher makes these with
-  `scripts/firebase/create-students.mjs` and hands out the printed logins.
+Students sign in only with their **school Google account**: they press *Sign in with Google*. Nothing has to be made
+ahead of time: the first sign-in makes their record. An account from outside the school can sign in, but it can't
+save to a class.
 
 After signing in, a student types the class **join code** once. Their progress keeps saving if they skip it, and
 they show up under *Signed in, not in a class* until they join.
 
 ## What is saved
 
-One document per student in `progress/{uid}`: name, school email (or username), class, the Intro to Python
-progress (as one JSON text field) and, per campaign module, the furthest part reached and the code there. No
-grades, no other student data. Students can read and write only their own document; only accounts listed in
-`admins` can read everyone's.
+One document per student in `progress/{uid}`: name, school email, class, the Intro to Python progress (as one JSON
+text field) and, per campaign module, the furthest part reached and the code there. No grades, no other student
+data. Students can read and write only their own document; only accounts listed in `admins` can read everyone's.
 
 ## One-time setup (about 20 minutes)
 
@@ -28,13 +26,14 @@ the school's Google Cloud organization next to the Student Exchange project. Don
 project: deploying these rules there would replace that app's rules.
 
 1. **Make the project.** [console.firebase.google.com](https://console.firebase.google.com) > *Add project*, for
-   example `emberkeep-classroom`. Analytics can be off. The free Spark plan is enough for a few classes: saves are
-   held to one every 20 seconds per student while they work.
+   example `emberkeep-classroom`. Analytics can be off. The free Spark plan is enough for a few classes: saves go
+   out one every 40 seconds per student (at most) while they work, and at once when the tab is closed or hidden.
 2. **Add a web app.** *Project settings > Your apps > Web (</>)*. Copy `apiKey`, `authDomain`, `projectId` and
    `appId`. These are public settings, not secrets.
-3. **Turn on sign-in.** *Authentication > Sign-in method*: enable **Google** and **Email/Password**. Then
-   *Authentication > Settings > User actions*: turn **off** *Enable create (sign-up)*, so only the teacher's script
-   can make username accounts.
+3. **Turn on sign-in.** *Authentication > Sign-in method*: enable **Google** only. Leave *Enable create (sign-up)*
+   (*Authentication > Settings > User actions*) on: a student's first Google sign-in makes their account, so turning
+   it off would block them. If an older setup made username accounts (addresses ending in `@students.invalid`),
+   delete those users in *Authentication > Users* and turn **Email/Password** off.
 4. **Allow the site.** *Authentication > Settings > Authorized domains > Add domain*: `cweska.github.io`.
 5. **Make Firestore.** *Firestore Database > Create database*, production mode, a US region (for example
    `us-central1`).
@@ -46,13 +45,14 @@ project: deploying these rules there would replace that app's rules.
    firebase deploy --only firestore --project YOUR_PROJECT_ID
    ```
 
-   Run it from this repository's folder (it reads `firebase.json`). If the school domain ever changes, change it in
-   `firebase/firestore.rules` and in `SCHOOL_DOMAIN` below.
+   Run it from this repository's folder (it reads `firebase.json`). The school domain is set in one place,
+   `firebase/school.json`. If the school domain changes, change it in `firebase/school.json`, deploy the rules
+   (`firebase deploy --only firestore`, which rewrites the rules line first), and commit both files.
 7. **Make yourself the teacher.** *Firestore Database > Start collection*: collection `admins`, document ID your
    school email in lower case (`carter.weska@cottonwoodclassical.org`), one field such as `name` = your name.
    Add another document for any other teacher.
 8. **Give the settings to GitHub Pages.** GitHub > this repository > *Settings > Secrets and variables > Actions >
-   Variables > New repository variable*, five times:
+   Variables > New repository variable*, four times:
 
    | Variable | Value |
    | --- | --- |
@@ -60,7 +60,6 @@ project: deploying these rules there would replace that app's rules.
    | `FIREBASE_AUTH_DOMAIN` | `authDomain` from step 2 |
    | `FIREBASE_PROJECT_ID` | `projectId` from step 2 |
    | `FIREBASE_APP_ID` | `appId` from step 2 |
-   | `SCHOOL_DOMAIN` | `cottonwoodclassical.org` |
 
    Then run the **Pages** workflow again (*Actions > Pages > Run workflow*) or merge to `main`.
 9. **Make a class.** Open the site, sign in with your school account, open **Teacher view**, and make a class with a
@@ -71,30 +70,8 @@ project: deploying these rules there would replace that app's rules.
 Google Workspace for Education can block students under 18 from signing in to apps the school hasn't trusted. If a
 student sees "Access blocked", ask the school's Google admin to trust the project's sign-in app (*Admin console >
 Security > Access and data control > API controls > Manage third-party app access*, search for the project's
-OAuth client ID from *Google Cloud console > APIs & Services > Credentials*). Until then, use username accounts.
-
-## Username accounts (backup)
-
-1. Make a roster file, kept off GitHub (the repository ignores `roster*.csv` and `logins*.csv`):
-
-   ```csv
-   username,name
-   ava.r,Ava R.
-   ```
-
-2. Get a service account key: *Project settings > Service accounts > Generate new private key*. Keep it private.
-3. Run a dry run first, then the real run:
-
-   ```sh
-   cd scripts/firebase
-   npm install
-   export GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json
-   node create-students.mjs /path/to/roster.csv --project YOUR_PROJECT_ID
-   node create-students.mjs /path/to/roster.csv --project YOUR_PROJECT_ID --yes
-   ```
-
-   It writes `logins-YOUR_PROJECT_ID.csv` beside the roster with each password. Print the cards, then delete that
-   file. Running it again keeps existing passwords unless you add `--reset-passwords`.
+OAuth client ID from *Google Cloud console > APIs & Services > Credentials*). Until the school's admin trusts the
+app, a student's work still saves on that computer, and *Download my progress* keeps a copy.
 
 ## Checking the rules
 
@@ -103,6 +80,9 @@ OAuth client ID from *Google Cloud console > APIs & Services > Credentials*). Un
 ```sh
 cd firebase/rules-test && npm install && npm test
 ```
+
+`npm test` first copies the domain from `firebase/school.json` into the rules, and the tests build every school
+address from that file.
 
 ## Shared computers
 

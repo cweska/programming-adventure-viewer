@@ -45,20 +45,23 @@ describe("reportRows and reportCsv", () => {
       {
         uid: "2",
         displayName: "=Zed",
-        email: "zed@students.invalid",
+        email: "zed@school.org",
         classroomId: "c",
         classroomName: "Tech 3, 4th",
         joinCode: "EMBER4",
         course: JSON.stringify(course),
       },
       { uid: "1", displayName: "Ava", email: "ava@school.org", classroomId: "", classroomName: "", joinCode: "" },
+      { uid: "3", displayName: "", email: "kai@school.org", classroomId: "", classroomName: "", joinCode: "" },
     ];
     const rows = reportRows(docs, units, modules);
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     const zed = rows.find((row) => row.uid === "2")!;
     expect(zed.units["hello-world"]).toMatchObject({ done: 1, total: 2 });
-    expect(zed.account).toBe("username: zed");
+    expect(zed.account).toBe("zed@school.org");
     expect(rows.find((row) => row.uid === "1")!.className).toBe("Not in a class");
+    // A Google account with no name shows its email instead.
+    expect(rows.find((row) => row.uid === "3")).toMatchObject({ name: "kai@school.org", account: "kai@school.org" });
     const csv = reportCsv(rows, units, modules);
     expect(csv.split("\n")[0]).toBe('Student,Account,Class,Last active,"Hello, World (items done)",First Words');
     expect(csv).toContain("'=Zed");

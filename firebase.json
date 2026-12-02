@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "predeploy": ["node scripts/firebase/sync-school-domain.mjs"],
     "rules": "firebase/firestore.rules",
     "indexes": "firebase/firestore.indexes.json"
   },

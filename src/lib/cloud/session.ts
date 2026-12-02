@@ -16,7 +16,6 @@ import {
   saveCourseProgress,
   signInMessage,
   signInWithSchoolGoogle,
-  signInWithUsername,
   signOutOfClass,
   watchSignIn,
   type CampaignRow,
@@ -251,16 +250,6 @@ export function cloudState(): CloudState {
 export async function signInGoogle(): Promise<string> {
   try {
     await signInWithSchoolGoogle();
-    return "";
-  } catch (error) {
-    return signInMessage(error);
-  }
-}
-
-export async function signInUsername(username: string, password: string): Promise<string> {
-  if (!username.trim() || !password) return "Type your username and password.";
-  try {
-    await signInWithUsername(username, password);
     return "";
   } catch (error) {
     return signInMessage(error);

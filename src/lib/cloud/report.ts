@@ -3,7 +3,6 @@
  */
 import { parseProgress, unitProgress, type ProgressUnit, type UnitProgress } from "../course/progress";
 import type { CampaignRow, ProgressDoc } from "./client";
-import { usernameOf } from "./client";
 
 export type ModuleOutline = {
   id: string;
@@ -44,11 +43,10 @@ export function reportRows(docs: readonly ProgressDoc[], units: readonly Progres
     for (const unit of units) unitCells[unit.id] = unitProgress(unit, course);
     const campaign: Record<string, CampaignCell> = {};
     for (const module of modules) campaign[module.id] = campaignCell(module, doc.campaign?.[module.id]);
-    const username = usernameOf(doc.email ?? "");
     return {
       uid: doc.uid,
-      name: doc.displayName || username || doc.email,
-      account: username ? `username: ${username}` : doc.email,
+      name: doc.displayName || doc.email,
+      account: doc.email,
       className: doc.classroomName || "Not in a class",
       lastActive: doc.lastActiveAt ?? "",
       units: unitCells,

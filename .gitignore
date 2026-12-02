@@ -22,10 +22,7 @@ character-sheets/
 __pycache__/
 *.pyc
 
-# Class accounts: student rosters, printed logins and service account keys never go in the repo.
-scripts/firebase/node_modules/
-roster*.csv
-logins*.csv
+# Class accounts: service account keys and local Firebase settings never go in the repo.
 *service-account*.json
 *-firebase-adminsdk-*.json
 .firebaserc

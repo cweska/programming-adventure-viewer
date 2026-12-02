@@ -1,7 +1,7 @@
 /**
  * Firestore rules tests for class accounts. Runs against the emulator, apart from `npm test`:
  *   cd firebase/rules-test && npm install && npm test
- * (needs Java for the emulator).
+ * (needs Java for the emulator). `npm test` first copies the school domain from firebase/school.json into the rules.
  */
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -10,11 +10,18 @@ import { doc, getDoc, getDocs, collection, query, where, setDoc, deleteDoc } fro
 
 let env;
 
-const ava = { email: "ava.r@cottonwoodclassical.org", email_verified: true, name: "Ava R" };
+// Every school address is built from the one domain setting, so these tests follow it when it changes.
+const { domain } = JSON.parse(readFileSync(new URL("../school.json", import.meta.url), "utf8"));
+const school = (name) => `${name}@${domain}`;
+
+const ava = { email: school("ava.r"), email_verified: true, name: "Ava R" };
+// Old username accounts had a `student` claim and no school address. They can't save any more.
 const zed = { email: "zed@students.invalid", email_verified: false, student: true };
 const outsider = { email: "someone@gmail.com", email_verified: true };
 const selfMade = { email: "fake@students.invalid", email_verified: false };
-const teacher = { email: "carter.weska@cottonwoodclassical.org", email_verified: true };
+// A school address that Google hasn't checked isn't proof of anything.
+const unverified = { email: school("ben"), email_verified: false };
+const teacher = { email: school("carter.weska"), email_verified: true };
 
 function own(uid, token, patch = {}) {
   return {
@@ -47,7 +54,7 @@ beforeEach(async () => {
     await setDoc(doc(db, "admins", teacher.email), {});
     await setDoc(doc(db, "classrooms", "c1"), { name: "Tech 3", joinCode: "EMBER3" });
     await setDoc(doc(db, "joinCodes", "EMBER3"), { classroomId: "c1", name: "Tech 3" });
-    await setDoc(doc(db, "progress", "other"), own("other", { email: "other@cottonwoodclassical.org" }));
+    await setDoc(doc(db, "progress", "other"), own("other", { email: school("other") }));
   });
 });
 
@@ -58,9 +65,10 @@ describe("students", () => {
     await assertSucceeds(getDoc(doc(db, "progress", "ava")));
   });
 
-  it("a username account made by the teacher's script saves its own progress", async () => {
+  it("a `student` claim without a school Google address can't save", async () => {
     const db = env.authenticatedContext("zed", zed).firestore();
-    await assertSucceeds(setDoc(doc(db, "progress", "zed"), own("zed", zed)));
+    await assertFails(setDoc(doc(db, "progress", "zed"), own("zed", zed)));
+    await assertFails(getDoc(doc(db, "joinCodes", "EMBER3")));
   });
 
   it("an account from outside the school, or one a student made themselves, can't save", async () => {
@@ -68,6 +76,8 @@ describe("students", () => {
     await assertFails(setDoc(doc(gmail, "progress", "g"), own("g", outsider)));
     const fake = env.authenticatedContext("f", selfMade).firestore();
     await assertFails(setDoc(doc(fake, "progress", "f"), own("f", selfMade)));
+    const unchecked = env.authenticatedContext("b", unverified).firestore();
+    await assertFails(setDoc(doc(unchecked, "progress", "b"), own("b", unverified)));
     const nobody = env.unauthenticatedContext().firestore();
     await assertFails(getDoc(doc(nobody, "progress", "other")));
   });
@@ -98,7 +108,7 @@ describe("students", () => {
   it("can't add fields, fake an email, or see classes and the teacher list", async () => {
     const db = env.authenticatedContext("ava", ava).firestore();
     await assertFails(setDoc(doc(db, "progress", "ava"), { ...own("ava", ava), grade: "A" }));
-    await assertFails(setDoc(doc(db, "progress", "ava"), own("ava", { ...ava, email: "carter.weska@cottonwoodclassical.org" })));
+    await assertFails(setDoc(doc(db, "progress", "ava"), own("ava", { ...ava, email: teacher.email })));
     await assertFails(getDoc(doc(db, "classrooms", "c1")));
     await assertFails(getDoc(doc(db, "admins", teacher.email)));
     await assertSucceeds(getDoc(doc(db, "admins", ava.email)));
