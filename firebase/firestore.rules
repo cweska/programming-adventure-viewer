@@ -56,10 +56,12 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/joinCodes/$(data.joinCode)).data.classroomId == data.classroomId);
       }
 
+      // `imports` records work a student brought in from before they signed in, a shared computer or a file.
+      // The app keeps the newest 20, dropping older ones in the write that adds one. The cap leaves room to spare.
       function validOwn(data) {
         return data.keys().hasOnly([
             'uid', 'displayName', 'email', 'classroomId', 'classroomName', 'joinCode',
-            'course', 'courseSummary', 'courseUpdatedAt', 'campaign', 'lastActiveAt'
+            'course', 'courseSummary', 'courseUpdatedAt', 'campaign', 'imports', 'lastActiveAt'
           ])
           && data.uid == request.auth.uid
           && data.email == request.auth.token.get('email', '').lower()
@@ -68,6 +70,7 @@ service cloud.firestore {
           && data.classroomName is string && data.classroomName.size() <= 120
           && (!('course' in data) || (data.course is string && data.course.size() <= 800000))
           && (!('campaign' in data) || (data.campaign is map && data.campaign.size() <= 50))
+          && (!('imports' in data) || (data.imports is map && data.imports.size() <= 30))
           && placementOk(data);
       }
 

@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Fraunces, IBM_Plex_Mono } from "next/font/google";
 import Link from "next/link";
 import { AccountBar } from "../components/cloud/AccountBar";
+import { publishedUnits } from "../lib/course/registry";
+import { campaignOutline } from "../lib/lesson/modules";
 import "./globals.css";
 import "./course.css";
 import "./course-exercise.css";
@@ -23,6 +25,10 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  // Outlines only (ids, titles, part ids): small enough for every page. The sign-in reads this browser's saves
+  // with them, and the lessons themselves stay on the pages that show them.
+  const campaign = campaignOutline();
+  const units = publishedUnits().map(({ id, order, title }) => ({ id, order, title }));
   return (
     <html lang="en">
       <body className={`${display.variable} ${mono.variable}`}>
@@ -35,7 +41,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/classroom">Classroom</Link>
           </nav>
         </header>
-        <AccountBar />
+        <AccountBar campaign={campaign} units={units} />
         {children}
       </body>
     </html>

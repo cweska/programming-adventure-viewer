@@ -6,6 +6,7 @@ import { emberkeepModule } from "../lesson/emberkeep";
 import { campaignOutline } from "../lesson/modules";
 import { createPartNavigation, goForward, recordPass } from "../lesson/navigation";
 import { visibleLessons } from "../lesson/progression";
+import type { CampaignModuleOutline } from "../lesson/position";
 import { PASSED_PREFIX, PROMPTS_PREFIX, saveKey } from "../lesson/save-format";
 import {
   MAX_SET_ASIDE,
@@ -13,6 +14,7 @@ import {
   SET_ASIDE_KEY,
   bundleFor,
   bundleStore,
+  campaignRowsAhead,
   clearOwner,
   clearStudentStorage,
   declineBundle,
@@ -25,6 +27,7 @@ import {
   setAside,
   setOwner,
   takeBundle,
+  workText,
   type SetAsideBundle,
 } from "./claim";
 
@@ -307,5 +310,110 @@ describe("bundles", () => {
     expect(takeBundle(store, id, outline)).toBeNull();
     expect(readBundles(store).map((item) => item.id)).toEqual([id]);
     expect(store.getItem(PROGRESS_KEY)).toBeNull();
+  });
+});
+
+/** A module with two lessons (none of the bundled modules has more than one yet). */
+const twoHalls: CampaignModuleOutline = {
+  id: "two-halls",
+  title: "Two Halls",
+  lessons: [
+    { id: "gate", title: "The Gate", beats: ["g1", "g2"] },
+    { id: "hall", title: "The Hall", beats: ["h1", "h2", "h3"] },
+  ],
+};
+
+function hallSave(beatId: string, patch: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    version: 1,
+    moduleId: twoHalls.id,
+    lessonId: beatId.startsWith("g") ? "gate" : "hall",
+    beatId,
+    reachedBeatId: beatId,
+    frontierBeatId: beatId,
+    completed: false,
+    passed: [],
+    code: {},
+    savedAt: "2026-12-01T10:00:00.000Z",
+    ...patch,
+  });
+}
+
+const units = [
+  { id: "unit-1", order: 1, title: "Hello" },
+  { id: "unit-2", order: 2, title: "Variables" },
+];
+
+describe("workText", () => {
+  it("says what the course and each campaign module hold, and leaves out modules only opened", () => {
+    const store = memoryStorage({
+      [PROGRESS_KEY]: courseWork,
+      [SAVE_KEY]: saveAt(3),
+      [saveKey("leylines-awaken")]: JSON.stringify({ ...JSON.parse(saveAt(0)), moduleId: "leylines-awaken" }),
+      [saveKey(twoHalls.id)]: hallSave("h2"),
+    });
+    const all = [...outline, twoHalls];
+    expect(workText(readBrowserWork(store, all), all, units)).toBe(
+      "Intro to Python: Unit 1, 1 task done; " +
+        `Emberkeep: part 4 of ${parts.length}; Two Halls: lesson 2 of 2, part 2 of 3`,
+    );
+  });
+
+  it("says when a module or a lesson is finished", () => {
+    const store = memoryStorage({
+      [saveKey(twoHalls.id)]: hallSave("g2", { completed: true }),
+    });
+    expect(workText(readBrowserWork(store, [twoHalls]), [twoHalls], units)).toBe("Two Halls: lesson 1 of 2 finished");
+    store.setItem(saveKey(twoHalls.id), hallSave("h3", { completed: true }));
+    expect(workText(readBrowserWork(store, [twoHalls]), [twoHalls], units)).toBe("Two Halls: finished");
+    store.setItem(SAVE_KEY, JSON.stringify({ ...JSON.parse(saveAt(parts.length - 1)), completed: true }));
+    expect(workText(readBrowserWork(store, outline), outline, units)).toBe("Emberkeep: finished");
+  });
+
+  it("still says something when nothing it knows how to name is there", () => {
+    expect(workText(readBrowserWork(memoryStorage(), outline), outline, units)).toBe("some saved work");
+  });
+});
+
+describe("campaignRowsAhead", () => {
+  it("finds every module this browser got further in than the class", () => {
+    const store = memoryStorage({
+      [SAVE_KEY]: saveAt(3),
+      [saveKey(twoHalls.id)]: hallSave("h1"),
+    });
+    const rows = campaignRowsAhead(store, [...outline, twoHalls], {
+      [twoHalls.id]: { lessonId: "gate", beatId: "g2", status: "completed" },
+    });
+    expect(rows).toEqual({
+      [emberkeepModule.id]: { lessonId: lessons[0].id, beatId: parts[3].id, status: "in_progress", latestCode: "" },
+      [twoHalls.id]: { lessonId: "hall", beatId: "h1", status: "in_progress", latestCode: "" },
+    });
+  });
+
+  it("leaves out saves at the start, saves level with or behind the class, and broken saves", () => {
+    const store = memoryStorage({
+      [SAVE_KEY]: saveAt(0),
+      [saveKey(twoHalls.id)]: hallSave("h1"),
+      [saveKey("leylines-awaken")]: "{broken",
+    });
+    expect(campaignRowsAhead(store, [...outline, twoHalls], {
+      [twoHalls.id]: { lessonId: "hall", beatId: "h2", status: "in_progress" },
+    })).toEqual({});
+    store.setItem(saveKey(twoHalls.id), hallSave("h2", { code: { h2: "x = 1\n" } }));
+    expect(campaignRowsAhead(store, [twoHalls], { [twoHalls.id]: { lessonId: "hall", beatId: "h2" } })).toEqual({});
+  });
+
+  it("sends the code typed at the part it reports", () => {
+    const store = memoryStorage({ [saveKey(twoHalls.id)]: hallSave("h2", { code: { h2: "x = 1\n", h1: "y" } }) });
+    expect(campaignRowsAhead(store, [twoHalls], undefined)[twoHalls.id]?.latestCode).toBe("x = 1\n");
+  });
+
+  it("finds nothing when storage is blocked", () => {
+    const blocked = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    expect(campaignRowsAhead(blocked, outline, undefined)).toEqual({});
   });
 });

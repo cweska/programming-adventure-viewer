@@ -12,9 +12,17 @@
 import { browserStorageFrozen } from "../browser-freeze";
 import type { CourseProgress } from "../course/contracts";
 import { PROGRESS_KEY, parseProgress } from "../course/progress";
-import { courseHasWork } from "../course/progress-summary";
+import { courseHasWork, courseWorkSummary, courseWorkText, type UnitName } from "../course/progress-summary";
 import { STUDENT_SEED_KEY } from "../course/student-seed";
-import { outlineLessons, saveHasWork, type CampaignModuleOutline } from "../lesson/position";
+import {
+  outlineLessons,
+  positionFromSave,
+  saveHasWork,
+  shouldReport,
+  type CampaignModuleOutline,
+  type CampaignPosition,
+  type PlayPosition,
+} from "../lesson/position";
 import { parseSave, saveKey, type PlaySave } from "../lesson/save-format";
 import { clearStudentStorage, isStudentKey } from "./owner";
 import { mergeIntoBrowser, workFromKeys, type MergeResult } from "./transfer";
@@ -66,6 +74,69 @@ export function readBrowserWork(
     if (saveHasWork(save, outlineLessons(module))) campaignWork = true;
   }
   return { hasWork: courseHasWork(course) || campaignWork, course, saves };
+}
+
+/** Where one module's save puts the student, in words: "part 5 of 8", "lesson 2 of 3, part 1 of 6", "finished". */
+function placeText(module: CampaignModuleOutline, save: PlaySave): string {
+  const lessons = outlineLessons(module);
+  const position = positionFromSave(save, lessons);
+  if (!position) return "";
+  const lessonIndex = lessons.findIndex((lesson) => lesson.id === position.lessonId);
+  const lesson = lessons[lessonIndex];
+  const lessonText = lessons.length > 1 ? `lesson ${lessonIndex + 1} of ${lessons.length}` : "";
+  if (position.status === "completed") {
+    return lessonIndex === lessons.length - 1 ? "finished" : `${lessonText} finished`;
+  }
+  const part = lesson.beats.findIndex((beat) => beat.id === position.beatId);
+  const partText = `part ${part + 1} of ${lesson.beats.length}`;
+  return lessonText ? `${lessonText}, ${partText}` : partText;
+}
+
+/**
+ * The work in words, for asking a student whether it is theirs: "Intro to Python: Units 1–3, 14 tasks done;
+ * Leylines Awaken: part 5 of 8; Friends In Low Places: finished". Modules only opened aren't listed.
+ */
+export function workText(
+  work: BrowserWork,
+  outline: readonly CampaignModuleOutline[],
+  units: readonly UnitName[],
+): string {
+  const parts: string[] = [];
+  const course = courseWorkText(courseWorkSummary(work.course, units));
+  if (course) parts.push(course);
+  for (const module of outline) {
+    const save = work.saves[module.id];
+    if (!save || !saveHasWork(save, outlineLessons(module))) continue;
+    const place = placeText(module, save);
+    if (place) parts.push(`${module.title}: ${place}`);
+  }
+  return parts.length > 0 ? parts.join("; ") : "some saved work";
+}
+
+/**
+ * For each module, the place this browser's save puts the student, when that is further along than the class has
+ * (`known`, by module). These go to the class when the student signs in, even for modules they don't open.
+ */
+export function campaignRowsAhead(
+  store: Pick<Storage, "getItem">,
+  outline: readonly CampaignModuleOutline[],
+  known: Readonly<Record<string, PlayPosition>> | undefined,
+): Record<string, CampaignPosition> {
+  const rows: Record<string, CampaignPosition> = {};
+  for (const module of outline) {
+    let raw: string | null = null;
+    try {
+      raw = store.getItem(saveKey(module.id));
+    } catch {
+      return rows; // storage blocked: nothing saved here to send
+    }
+    const save = parseSave(raw, module.id);
+    if (!save) continue;
+    const lessons = outlineLessons(module);
+    const position = positionFromSave(save, lessons);
+    if (position && shouldReport(position, known?.[module.id] ?? null, lessons)) rows[module.id] = position;
+  }
+  return rows;
 }
 
 export type ClaimDecision = "same" | "switch" | "ask-local" | "adopt";

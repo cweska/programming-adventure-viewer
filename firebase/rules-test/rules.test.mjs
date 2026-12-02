@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, getDocs, collection, query, where, setDoc, deleteDoc } from "firebase/firestore";
+import { doc, getDoc, getDocs, collection, query, where, setDoc, deleteDoc, deleteField } from "firebase/firestore";
 
 let env;
 
@@ -120,6 +120,42 @@ describe("students", () => {
     if (saved?.classroomId !== "c1" || saved?.joinCode !== "EMBER3" || saved?.course !== '{"v":2}') {
       throw new Error(`The class or the course didn't stay: ${JSON.stringify(saved)}`);
     }
+  });
+
+  it("records work brought in from outside the account, and drops old records in the same write", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    const ref = doc(db, "progress", "ava");
+    const record = (minute) => ({
+      at: `2026-12-02T10:${minute}:00.000Z`,
+      source: "this-computer",
+      tasksDone: 12,
+      quizzes: 3,
+      campaign: 1,
+    });
+    await assertSucceeds(setDoc(ref, own("ava", ava, { course: "{}", imports: { "20261202104100000": record(41) } })));
+    const newer = { ...record(42), source: "file", fileOwner: school("ben") };
+    await assertSucceeds(
+      setDoc(
+        ref,
+        { ...own("ava", ava), imports: { "20261202104200000": newer, "20261202104100000": deleteField() } },
+        { merge: true },
+      ),
+    );
+    const saved = (await getDoc(ref)).data();
+    if (Object.keys(saved?.imports ?? {}).join() !== "20261202104200000") {
+      throw new Error(`The old record should be gone and the new one kept: ${JSON.stringify(saved?.imports)}`);
+    }
+  });
+
+  it("refuses more import records than the cap", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    const many = (count) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, n) => [`2026120210${String(n).padStart(4, "0")}000`, { at: "x" }]),
+      );
+    await assertSucceeds(setDoc(doc(db, "progress", "ava"), own("ava", ava, { imports: many(30) })));
+    await assertFails(setDoc(doc(db, "progress", "ava"), own("ava", ava, { imports: many(31) })));
+    await assertFails(setDoc(doc(db, "progress", "ava"), own("ava", ava, { imports: "not a map" })));
   });
 
   it("can't add fields, fake an email, or see classes and the teacher list", async () => {

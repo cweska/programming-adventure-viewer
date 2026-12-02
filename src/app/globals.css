@@ -1705,6 +1705,54 @@ button.account-quiet {
   border-color: var(--metal-deep);
 }
 
+/* With no class accounts, the bar is only a small download button at the right, out of the way. */
+.account-bar.account-bar-local {
+  margin: -12px auto 6px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.account-bar-local button.account-quiet {
+  padding: 4px 10px;
+  font-size: 0.85rem;
+  color: var(--metal);
+}
+
+.account-claim {
+  padding: 10px 12px;
+  border: 1px solid var(--metal);
+  background: #3a2a18;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-claim p {
+  margin: 0;
+}
+
+.account-file summary {
+  cursor: pointer;
+  color: var(--metal);
+  font-size: 0.92rem;
+}
+
+.account-file .account-line {
+  margin-top: 8px;
+}
+
+.teacher-tag {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--metal);
+  font-size: 0.78rem;
+  color: var(--metal);
+}
+
 /* Teacher view */
 .teacher-page h1,
 .teacher-page h2 {

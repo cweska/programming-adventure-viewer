@@ -113,6 +113,22 @@ export function exportProgress(
   return JSON.stringify(file, null, 2);
 }
 
+/**
+ * "emberkeep-progress-ava-r-2026-12-02.json": the student's name (or "this-computer" when nobody is signed in) and
+ * the day, in this computer's own calendar.
+ */
+export function progressFileName(name: string | null | undefined, now: Date = new Date()): string {
+  const slug = (name ?? "")
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+  const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  return `emberkeep-progress-${slug || "this-computer"}-${day}.json`;
+}
+
 function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }

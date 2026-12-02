@@ -10,6 +10,11 @@
       "collectionGroup": "progress",
       "fieldPath": "campaign",
       "indexes": []
+    },
+    {
+      "collectionGroup": "progress",
+      "fieldPath": "imports",
+      "indexes": []
     }
   ]
 }

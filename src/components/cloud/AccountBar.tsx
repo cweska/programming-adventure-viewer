@@ -1,9 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { UnitName } from "../../lib/course/progress-summary";
 import { cloudEnabled, SCHOOL_DOMAIN } from "../../lib/cloud/config";
-import { joinWithCode, signInGoogle, signOut, useCloud, type CloudState } from "../../lib/cloud/session";
+import {
+  addProgressFile,
+  answerClaim,
+  downloadProgress,
+  joinWithCode,
+  provideOutlines,
+  signInGoogle,
+  signOut,
+  useCloud,
+  type CloudState,
+} from "../../lib/cloud/session";
+import type { CampaignModuleOutline } from "../../lib/lesson/position";
 
 /** What the student sees about their class saves. */
 function syncText(sync: CloudState["sync"], savedAt: number | undefined): string {
@@ -24,8 +36,27 @@ function syncText(sync: CloudState["sync"], savedAt: number | undefined): string
   }
 }
 
-/** The sign-in strip under the site header. Renders nothing on a site built without Firebase settings. */
-export function AccountBar() {
+/** The question about saved work nobody has claimed, in a sentence. */
+function claimSentence(claim: NonNullable<CloudState["claim"]>): string {
+  return claim.kind === "local"
+    ? `This computer has saved work from before you signed in: ${claim.text}. Is it yours?`
+    : `Someone set aside saved work on this computer: ${claim.text}. Is it yours?`;
+}
+
+type Props = {
+  /** The campaign's modules (published lessons, part ids only), for reading this browser's saves. */
+  campaign: CampaignModuleOutline[];
+  /** Intro to Python's units, for saying which units saved work is in. */
+  units: UnitName[];
+};
+
+/**
+ * The sign-in strip under the site header. On a site built without Firebase settings it is only a quiet button for
+ * downloading a copy of this browser's progress.
+ */
+export function AccountBar({ campaign, units }: Props) {
+  // The sign-in reads this browser's saves with these, and waits until they are here.
+  provideOutlines(campaign, units);
   const cloud = useCloud();
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
@@ -33,14 +64,13 @@ export function AccountBar() {
   const [leaving, setLeaving] = useState(false);
   /** Sign out found work the class doesn't have yet: offer "Sign out anyway". */
   const [unsaved, setUnsaved] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   // The save got through after all, so the sign-out warning no longer holds.
   if (unsaved && cloud.sync === "saved") {
     setUnsaved(false);
     setError("");
   }
-
-  if (!cloudEnabled || cloud.status === "off") return null;
 
   async function run(action: () => Promise<string>) {
     setBusy(true);
@@ -63,6 +93,42 @@ export function AccountBar() {
     setUnsaved(result.unsaved);
   }
 
+  async function addFile(file: File) {
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setError("That file couldn't be read. Try again.");
+      return;
+    }
+    await run(() => addProgressFile(text, (question) => window.confirm(question)));
+  }
+
+  const downloadButton = (label: string) => (
+    <button
+      type="button"
+      className="account-quiet"
+      disabled={busy}
+      onClick={() => void run(downloadProgress)}
+      data-testid="download-progress"
+    >
+      {label}
+    </button>
+  );
+
+  if (!cloudEnabled || cloud.status === "off") {
+    return (
+      <section className="account-bar account-bar-local" aria-label="Your progress">
+        <p className="account-line">{downloadButton("Download a copy of my progress")}</p>
+        {error ? (
+          <p className="join-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </section>
+    );
+  }
+
   if (cloud.status === "loading") {
     return (
       <section className="account-bar" aria-label="Class account" data-testid="account-bar">
@@ -79,6 +145,7 @@ export function AccountBar() {
           <button type="button" disabled={busy} onClick={() => void run(signInGoogle)} data-testid="signin-google">
             Sign in with Google
           </button>
+          {downloadButton("Download my progress")}
         </p>
         {error || cloud.notice ? (
           <p className="join-error" role="alert">
@@ -90,7 +157,9 @@ export function AccountBar() {
   }
 
   const identity = cloud.identity;
-  const saving = identity?.student ? syncText(cloud.sync, cloud.savedAt) : "";
+  const claim = cloud.status === "claim" ? cloud.claim : null;
+  const saving = identity?.student && !claim ? syncText(cloud.sync, cloud.savedAt) : "";
+  const student = identity?.student === true && cloud.status === "signed-in";
 
   return (
     <section className="account-bar" aria-label="Class account" data-testid="account-bar">
@@ -115,7 +184,36 @@ export function AccountBar() {
           {leaving ? "Signing out…" : "Sign out"}
         </button>
       </p>
-      {identity?.student && !cloud.placement.classroomId ? (
+      {claim ? (
+        <div
+          className="account-claim"
+          role="region"
+          aria-label="Saved work on this computer"
+          data-testid="claim-prompt"
+        >
+          <p>{claimSentence(claim)}</p>
+          <p className="account-line">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void run(() => answerClaim(true))}
+              data-testid="claim-yes"
+            >
+              Yes, add it to my account
+            </button>
+            <button
+              type="button"
+              className="account-quiet"
+              disabled={busy}
+              onClick={() => void run(() => answerClaim(false))}
+              data-testid="claim-no"
+            >
+              No, it isn&apos;t mine
+            </button>
+          </p>
+        </div>
+      ) : null}
+      {student && !cloud.placement.classroomId ? (
         <form
           className="account-join"
           onSubmit={(event) => {
@@ -131,6 +229,36 @@ export function AccountBar() {
             {busy && !leaving ? "Joining…" : "Join class"}
           </button>
         </form>
+      ) : null}
+      {student ? (
+        <details className="account-file" data-testid="progress-file">
+          <summary>Your progress</summary>
+          <p className="account-line">
+            {downloadButton("Download my progress")}
+            <button
+              type="button"
+              className="account-quiet"
+              disabled={busy}
+              onClick={() => fileInput.current?.click()}
+              data-testid="upload-progress"
+            >
+              Add progress from a file
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              data-testid="upload-progress-input"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                // The same file can be picked again later.
+                event.target.value = "";
+                if (file) void addFile(file);
+              }}
+            />
+          </p>
+        </details>
       ) : null}
       {error || cloud.notice ? (
         <p className="join-error" role="alert">

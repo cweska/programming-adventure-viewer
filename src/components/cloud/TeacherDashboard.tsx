@@ -4,8 +4,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ProgressUnit } from "../../lib/course/progress";
 import { createClassroom, listClassrooms, listProgress, type Classroom, type ProgressDoc } from "../../lib/cloud/client";
 import { cloudEnabled } from "../../lib/cloud/config";
+import { importLines } from "../../lib/cloud/imports";
 import { reportCsv, reportRows, type ModuleOutline, type ReportRow } from "../../lib/cloud/report";
 import { useCloud } from "../../lib/cloud/session";
+import { download } from "../../lib/download";
 
 function when(iso: string): string {
   if (!iso) return "Never";
@@ -13,18 +15,11 @@ function when(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
-function download(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; modules: ModuleOutline[] }) {
   const cloud = useCloud();
-  const teacher = cloud.status === "signed-in" && cloud.identity?.teacher === true;
+  // A teacher on the school's domain is a student too, and may be answering the question about saved work.
+  const signedIn = cloud.status === "signed-in" || cloud.status === "claim";
+  const teacher = signedIn && cloud.identity?.teacher === true;
   const [classrooms, setClassrooms] = useState<Classroom[]>([]);
   const [selected, setSelected] = useState<string>("all");
   const [docs, setDocs] = useState<ProgressDoc[]>([]);
@@ -76,7 +71,7 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
       <main className="column teacher-page">
         <h1>Teacher view</h1>
         <p>
-          {cloud.status === "signed-in"
+          {signedIn
             ? "This account isn't on the teacher list. Sign out, then sign in with the teacher's Google account."
             : "Sign in at the top of the page with the teacher's Google account."}
         </p>
@@ -157,7 +152,9 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
             type="button"
             className="account-quiet"
             disabled={rows.length === 0}
-            onClick={() => download("emberkeep-progress.csv", reportCsv(rows, units, modules))}
+            onClick={() =>
+              download("emberkeep-progress.csv", reportCsv(rows, units, modules), "text/csv;charset=utf-8")
+            }
           >
             Download CSV
           </button>
@@ -169,7 +166,8 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
         ) : null}
         <p className="teacher-muted">
           {rows.length} {rows.length === 1 ? "student" : "students"}. Unit cells show core items done out of the
-          unit&apos;s total. Click a name to see their latest campaign code.
+          unit&apos;s total. Click a name to see their latest campaign code, and any work they brought in from
+          before they signed in or from a progress file.
         </p>
         <div className="teacher-table-wrap">
           <table className="teacher-table" data-testid="teacher-table">
@@ -218,6 +216,7 @@ function StudentRow({
   open: boolean;
   onToggle: () => void;
 }) {
+  const imports = importLines(row.doc.imports);
   return (
     <>
       <tr>
@@ -226,6 +225,15 @@ function StudentRow({
             {row.name}
           </button>
           <div className="teacher-muted">{row.account}</div>
+          {imports.length > 0 ? (
+            <span
+              className="teacher-tag"
+              title="Some of this work was brought in from outside the account. Click the name for details."
+              data-testid={`imported-${row.uid}`}
+            >
+              Imported
+            </span>
+          ) : null}
         </td>
         <td>{row.className}</td>
         <td>{when(row.lastActive)}</td>
@@ -272,6 +280,18 @@ function StudentRow({
             ) : (
               <p className="teacher-muted">No Intro to Python progress saved yet.</p>
             )}
+            {imports.length > 0 ? (
+              <div data-testid={`imports-${row.uid}`}>
+                <p>
+                  <strong>Brought in</strong> (what each one added to the class copy):
+                </p>
+                <ul>
+                  {imports.map((line) => (
+                    <li key={line.id}>{line.text}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </td>
         </tr>
       ) : null}

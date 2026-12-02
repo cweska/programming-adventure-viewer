@@ -13,6 +13,7 @@ import {
   exportProgress,
   mergeIntoBrowser,
   parseProgressFile,
+  progressFileName,
   workFromKeys,
   type ProgressFile,
 } from "./transfer";
@@ -345,5 +346,25 @@ describe("mergeIntoBrowser", () => {
       removeItem: () => undefined,
     };
     expect(mergeIntoBrowser(blocked, fileWith({ course: doneTask(emptyProgress()) }), outline)).toBeNull();
+  });
+});
+
+describe("progressFileName", () => {
+  const day = new Date(2026, 11, 2, 10, 41);
+
+  it("names the student and the day", () => {
+    expect(progressFileName("Ava R", day)).toBe("emberkeep-progress-ava-r-2026-12-02.json");
+    expect(progressFileName("  José O'Neil  ", day)).toBe("emberkeep-progress-jose-o-neil-2026-12-02.json");
+  });
+
+  it("says this-computer when nobody is signed in, or the name has nothing a file name can use", () => {
+    expect(progressFileName(null, day)).toBe("emberkeep-progress-this-computer-2026-12-02.json");
+    expect(progressFileName("", day)).toBe("emberkeep-progress-this-computer-2026-12-02.json");
+    expect(progressFileName("小明", day)).toBe("emberkeep-progress-this-computer-2026-12-02.json");
+  });
+
+  it("keeps long names short", () => {
+    const name = progressFileName("a".repeat(30) + " " + "b".repeat(30), new Date(2027, 0, 9));
+    expect(name).toBe(`emberkeep-progress-${"a".repeat(30)}-${"b".repeat(9)}-2027-01-09.json`);
   });
 });

@@ -6,6 +6,7 @@
  *   classrooms/{classroomId}  { name, joinCode, createdBy, createdAt }            teacher only
  *   joinCodes/{CODE}          { classroomId, name }                               a student may read one by its code
  *   progress/{uid}            one document per student, written only by that student (and the teacher)
+ *                             `imports` records work the student brought in from outside the class (imports.ts)
  *
  * The Firebase SDK is loaded on first use, so a site built without Firebase settings never downloads it.
  */
@@ -14,6 +15,7 @@ import type { Auth, User } from "firebase/auth";
 import type { Firestore } from "firebase/firestore";
 import type { CourseProgress } from "../course/contracts";
 import { cloudConfig, normalizeJoinCode, isValidJoinCode, SCHOOL_DOMAIN } from "./config";
+import type { ImportRecords } from "./imports";
 import { summarizeCourse, type CourseSummary } from "./merge";
 
 export type CampaignRow = {
@@ -36,6 +38,8 @@ export type ProgressDoc = {
   courseSummary?: CourseSummary;
   courseUpdatedAt?: string;
   campaign?: Record<string, CampaignRow>;
+  /** Work brought in from this computer, a shared computer or a progress file (the newest 20). */
+  imports?: ImportRecords;
   lastActiveAt?: string;
 };
 
@@ -195,17 +199,24 @@ function identityFields(identity: Identity, placement: Placement | null) {
 /**
  * The one way a student writes their own document. Nested maps (like `campaign`) merge, so a patch with one
  * module's row leaves the other modules alone. With `placement` null the class isn't sent and the document keeps
- * the class it has: another tab may have joined a class this tab hasn't heard about.
+ * the class it has: another tab may have joined a class this tab hasn't heard about. `dropImports` names old import
+ * records to remove in the same write, so the document keeps only the newest.
  */
 export async function saveOwnProgress(
   identity: Identity,
   placement: Placement | null,
   patch: Partial<ProgressDoc>,
+  dropImports: readonly string[] = [],
 ): Promise<void> {
   const sdk = await firebaseSdk();
+  const fields: Record<string, unknown> = { ...identityFields(identity, placement), ...patch };
+  if (dropImports.length > 0) {
+    const gone = Object.fromEntries(dropImports.map((id) => [id, sdk.storeLib.deleteField()]));
+    fields.imports = { ...patch.imports, ...gone };
+  }
   await sdk.storeLib.setDoc(
     sdk.storeLib.doc(sdk.db, "progress", identity.uid),
-    { ...identityFields(identity, placement), ...patch, lastActiveAt: new Date().toISOString() },
+    { ...fields, lastActiveAt: new Date().toISOString() },
     { merge: true },
   );
 }
