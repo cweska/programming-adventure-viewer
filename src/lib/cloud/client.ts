@@ -72,6 +72,16 @@ type Sdk = {
 
 let sdkPromise: Promise<Sdk> | null = null;
 
+/** A made-up Google account for the emulator: `sub` is Google's id for it. */
+export type EmulatorClaims = { sub: string; email: string; name?: string };
+
+declare global {
+  interface Window {
+    /** Only in builds for the end-to-end tests (NEXT_PUBLIC_FIREBASE_EMULATORS=1). Resolves to the account's uid. */
+    __emberkeepEmulator?: { signIn(claims: EmulatorClaims): Promise<string> };
+  }
+}
+
 /** Firebase, set up once. Rejects when the site has no Firebase settings or runs outside a browser. */
 export function firebaseSdk(): Promise<Sdk> {
   if (!cloudConfig) return Promise.reject(new Error("Class accounts are not set up on this site."));
@@ -91,8 +101,27 @@ export function firebaseSdk(): Promise<Sdk> {
         appId: config.appId,
       });
       const auth = authLib.getAuth(app);
+      // Written out in full so a normal build inlines it as "" and drops this code (CI checks the build for it).
+      const emulators = process.env.NEXT_PUBLIC_FIREBASE_EMULATORS === "1";
+      if (emulators) {
+        // Before anything else touches auth: the SDK refuses to switch once it has talked to the real servers.
+        // Without disableWarnings it pins a banner over the bottom of the page, and tests can't click under it.
+        authLib.connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+      }
       await authLib.setPersistence(auth, authLib.browserLocalPersistence);
       const db = storeLib.getFirestore(app);
+      if (emulators) {
+        storeLib.connectFirestoreEmulator(db, "127.0.0.1", 8080);
+        // The Google pop-up can't be driven in a test, so tests sign in with a made-up Google account instead.
+        // The emulator accepts its claims as the token; the rest of the sign-in runs as usual.
+        window.__emberkeepEmulator = {
+          signIn: async (claims) => {
+            const token = JSON.stringify({ ...claims, email_verified: true });
+            const result = await authLib.signInWithCredential(auth, authLib.GoogleAuthProvider.credential(token));
+            return result.user.uid;
+          },
+        };
+      }
       return { app, auth, db, authLib, storeLib };
     })();
     sdkPromise.catch(() => {

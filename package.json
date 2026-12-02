@@ -12,6 +12,8 @@
     "test": "vitest run",
     "course:export": "python3 scripts/course/export_prototypes.py",
     "test:e2e": "playwright test",
+    "build:e2e-cloud": "NEXT_PUBLIC_FIREBASE_EMULATORS=1 next build",
+    "test:e2e:cloud": "firebase/rules-test/node_modules/.bin/firebase emulators:exec --only auth,firestore --project demo-emberkeep --config firebase.json \"playwright test -c playwright.cloud.config.ts\"",
     "typecheck": "tsc --noEmit",
     "lint": "eslint ."
   },

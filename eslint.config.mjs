@@ -5,6 +5,7 @@ export default tseslint.config(
   {
     ignores: [
       ".next/**",
+      ".next-cloud/**",
       "out/**",
       "node_modules/**",
       "public/**",

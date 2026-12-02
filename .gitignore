@@ -1,5 +1,7 @@
 node_modules/
 .next/
+# The class-accounts end-to-end build (npm run build:e2e-cloud with NEXT_DIST_DIR=.next-cloud).
+.next-cloud/
 out/
 public/pyodide/
 public/ruff/

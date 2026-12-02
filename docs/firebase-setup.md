@@ -101,6 +101,19 @@ cd firebase/rules-test && npm install && npm test
 `npm test` first copies the domain from `firebase/school.json` into the rules, and the tests build every school
 address from that file.
 
+The whole site can be tested with class accounts too, against the same local emulators (Java again, and the
+tools installed above): signing in, bringing in work saved before accounts, shared computers, teacher marks and
+saves. From the repository folder:
+
+```sh
+NEXT_DIST_DIR=.next-cloud npm run build:e2e-cloud
+NEXT_DIST_DIR=.next-cloud npm run test:e2e:cloud
+```
+
+That build talks only to the emulators, and signs in made-up test accounts. `NEXT_DIST_DIR` keeps it apart from
+the regular build (it changes `next-env.d.ts`; `git checkout next-env.d.ts` puts that back). CI runs the rules tests
+and these tests in a job of their own, and checks that the regular build has none of the emulator code.
+
 ## Work saved before accounts
 
 Before class accounts, progress was saved only in each browser, and a student can still work without signing in.

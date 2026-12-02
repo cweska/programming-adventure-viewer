@@ -42,6 +42,15 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The test sign-in hook is only for the emulator build (build:e2e-cloud). It must never reach the real site.
+      - name: Check the build has no emulator code
+        run: |
+          test -d .next/static
+          if grep -rl "__emberkeepEmulator" .next/static; then
+            echo "The site build has the emulator sign-in hook in it. Only build:e2e-cloud may have it."
+            exit 1
+          fi
+
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
@@ -50,3 +59,55 @@ jobs:
 
       - name: Static export for GitHub Pages
         run: npm run build:pages
+
+  # Class accounts: the Firestore rules tests, then the site end to end against the Firebase emulators. A job of
+  # its own, so it runs alongside the long one above. Both parts use the emulators' ports, so they run one after
+  # the other.
+  cloud:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            firebase/rules-test/package-lock.json
+
+      # The Firestore emulator runs on Java. firebase-tools wants 21 or newer.
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache the Firebase emulators
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ hashFiles('firebase/rules-test/package-lock.json') }}
+
+      - name: Install Firebase test tools
+        run: npm ci
+        working-directory: firebase/rules-test
+
+      - name: Firestore rules tests
+        run: npm test
+        working-directory: firebase/rules-test
+
+      - name: Install dependencies
+        run: npm ci
+
+      # next build only: `npm run build` would run the whole unit test suite first, and the job above runs it.
+      - name: Build for the emulators
+        run: npm run build:e2e-cloud
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Class accounts end-to-end tests
+        run: npm run test:e2e:cloud
