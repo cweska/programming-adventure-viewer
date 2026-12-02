@@ -8,7 +8,8 @@
  *   of anything brought in from outside the account (imports.ts).
  * - After that, Intro to Python and campaign changes go through one save queue (save-queue.ts): at most one write
  *   every 40 seconds, and at once when the tab is hidden or closed, or the student signs out.
- * - Signing out with everything saved clears this browser, so the next student on a shared computer starts fresh.
+ * - Signing out first sends whatever this browser holds that the class may lack (other tabs' work too). Once all of
+ *   it got through, this browser is cleared, so the next student on a shared computer starts fresh.
  *
  * Reading saves needs their format checks (zod), and so does the progress file. Those load only once they are
  * needed (claim.ts, transfer.ts), so pages don't carry them.
@@ -42,6 +43,7 @@ import {
 import { cloudEnabled } from "./config";
 import {
   forgetPendingImport,
+  importAddsWork,
   importId,
   importRecord,
   importsAfter,
@@ -49,7 +51,7 @@ import {
   readPendingImport,
   rememberPendingImport,
   type ImportRecord,
-  type PendingImport,
+  type ImportSource,
 } from "./imports";
 import { isEmptyCourseProgress, mergeCourseProgress } from "./merge";
 import {
@@ -118,6 +120,9 @@ const REFUSED_AT_SIGN_OUT =
 export const SIGNED_OUT_NOTICE = "Signed out. Your work is saved to your class.";
 export const NOT_MINE_NOTICE = "OK. It stays on this computer for the student it belongs to.";
 const NO_STORAGE = "This browser isn't letting the site use its storage, so there is no saved work here.";
+/** Part of the site's code didn't download (often: the site changed while the page was open). */
+const DIDNT_LOAD = "Part of this page didn't load. Reload the page, then try again.";
+const NOT_SAVING = "This page isn't saving to your class right now. Reload the page, then try again.";
 
 let state: CloudState = {
   status: cloudEnabled ? "loading" : "off",
@@ -150,8 +155,11 @@ let pageOwner: string | null = null;
 let identityRun = 0;
 /** The sign-in a claim question belongs to, for when the student answers it. */
 let claimContext: SignInContext | null = null;
-/** The import record that goes in the next write, with the old records that write drops. */
-let pendingImport: { id: string; record: ImportRecord; drop: string[] } | null = null;
+/**
+ * The import record that goes in the next write, with the old records that write drops. `refused` is set once a
+ * write carrying it was turned away: see writePatch.
+ */
+let pendingImport: { id: string; record: ImportRecord; drop: string[]; refused?: boolean } | null = null;
 /** A notice carried over a reload (see NOTICE_KEY), shown once. */
 let carriedNotice = "";
 
@@ -232,6 +240,11 @@ function courseText(progress: CourseProgress): string {
   return JSON.stringify(progress);
 }
 
+/** The class copy of Intro to Python, or null when the class has none. */
+function classCourse(saved: ProgressDoc | null): CourseProgress | null {
+  return saved?.course ? parseProgress(saved.course) : null;
+}
+
 function errorCode(error: unknown): string {
   return typeof error === "object" && error && "code" in error ? String((error as { code: unknown }).code) : "";
 }
@@ -282,14 +295,18 @@ async function writePatch(identity: Identity, patch: SavePatch, live: () => bool
     if (!live()) throw new Error("This save belongs to a student who signed out.");
     if (fresh) classHasDoc = true;
   }
+  const sendsClass = !classHasDoc;
   try {
-    await saveOwnProgress(identity, classHasDoc ? null : state.placement, fields, record?.drop ?? []);
+    await saveOwnProgress(identity, sendsClass ? state.placement : null, fields, record?.drop ?? []);
   } catch (error) {
     if (live() && errorCode(error) === "permission-denied") {
       // The document may be gone (a teacher can remove it). The next try sends the class too, so it can be made again.
       classHasDoc = false;
-      // Rules from before import records turn the whole save away. The work matters more than the record of it.
-      dropPendingImport(record);
+      // Rules from before import records turn the whole save away. The work matters more than the record of it, so
+      // the record goes once it is clear the rules are why: refused with the class sent, or refused a second time.
+      // (Refused once without the class, the document may just be gone, and the next try will make it.)
+      if (record && (sendsClass || record.refused)) dropPendingImport(record);
+      else if (record) record.refused = true;
     }
     throw error;
   }
@@ -375,18 +392,19 @@ function startQueue(identity: Identity): SaveQueue {
 /**
  * Starts the student's sync once it is settled whose work this browser holds. Everything the class is missing goes
  * in ONE write right away: the merged course, each campaign module this browser got further in (even ones the
- * student doesn't open today), and, when work came in from outside the account (`given`, or one waiting over a
- * reload), a record of it. A plain sign-in by the same student records nothing.
+ * student doesn't open today), and, when work came in from outside the account, a record of it. That record is made
+ * here for work from before sign-in (`fromThisComputer`), or was made before a reload (a file, set-aside work) and
+ * waits in this tab. A plain sign-in by the same student records nothing.
  */
-async function beginSync(context: SignInContext, given: PendingImport | null): Promise<void> {
+async function beginSync(context: SignInContext, fromThisComputer = false): Promise<void> {
   const { run, identity, saved, placement } = context;
   const [claim, { campaign }] = await Promise.all([loadClaim(), outlinesReady]);
   if (run !== identityRun || browserStorageFrozen()) return;
   const tab = tabStorage();
-  const source = given ?? readPendingImport(tab, identity.uid);
+  const waiting = readPendingImport(tab, identity.uid);
 
   const local = getCourseProgress();
-  const remote = saved?.course ? parseProgress(saved.course) : null;
+  const remote = classCourse(saved);
   const merged = remote ? mergeCourseProgress(local, remote) : local;
   if (courseText(merged) !== courseText(local)) replaceCourseProgress(merged);
   lastCourseText = remote ? courseText(remote) : "";
@@ -402,21 +420,16 @@ async function beginSync(context: SignInContext, given: PendingImport | null): P
   const moved = Object.keys(rows).length;
 
   let toRecord: typeof pendingImport = null;
-  if (source && (courseBehind || moved > 0)) {
+  if (waiting) {
+    // Sent even when the class has the work by now: another of the student's tabs may have sent it first.
+    const id = importId(waiting.record.at);
+    if (saved?.imports?.[id]) forgetPendingImport(tab);
+    else toRecord = { id, record: waiting.record, drop: importsToDrop(saved?.imports, id) };
+  } else if (fromThisComputer && (courseBehind || moved > 0)) {
     const at = new Date().toISOString();
+    const record = importRecord({ source: "this-computer", at, before: remote, after: merged, campaign: moved });
     const id = importId(at);
-    const record = importRecord({
-      source: source.source,
-      at,
-      before: remote,
-      after: merged,
-      campaign: moved,
-      fileOwner: source.fileOwner,
-    });
-    toRecord = { id, record, drop: importsToDrop(saved?.imports, id) };
-  } else if (source) {
-    // The class already had all of it, so there is nothing to record.
-    forgetPendingImport(tab);
+    if (importAddsWork(record)) toRecord = { id, record, drop: importsToDrop(saved?.imports, id) };
   }
 
   // The class's copy as it will be after this write, known before the Player looks: it then finds itself level
@@ -442,10 +455,11 @@ async function beginSync(context: SignInContext, given: PendingImport | null): P
     notice: takeCarriedNotice(),
     claim: null,
   });
-  if (courseBehind) saves.queueCourse();
+  // With nothing else behind, the record goes alone (the course is left out when the class has it).
+  if (courseBehind || toRecord) saves.queueCourse();
   for (const [moduleId, row] of Object.entries(rows)) saves.queueCampaign(moduleId, row);
   // A write of its own, like a join: the class copy is behind now, not in 40 seconds.
-  if (courseBehind || moved > 0) void saves.flushNow();
+  if (courseBehind || moved > 0 || toRecord) void saves.flushNow();
 }
 
 function changedSomething(result: { courseChanged: boolean; modules: string[]; extras: string[] }): boolean {
@@ -453,19 +467,52 @@ function changedSomething(result: { courseChanged: boolean; modules: string[]; e
 }
 
 /**
- * Brings back this student's own work, set aside on this computer when someone else signed in. True when it
- * changed what this browser holds (the page must then reload to show it); the sync after the reload sends it.
+ * Right before a reload that brings work into this browser (a file, set-aside work): what it adds over the class
+ * copy (`saved`), kept in this tab over the reload so the sync after it sends the record. It is worked out now,
+ * because after the reload another of the student's tabs may send the work first, and the class copy would then
+ * show nothing new. An import that adds no work the teacher counts leaves no record.
  */
-function takeOwnBundle(claim: ClaimLib, store: Storage, uid: string, campaign: Outlines["campaign"]): boolean {
-  const own = claim.readBundles(store).find((bundle) => bundle.ownerUid === uid);
+function rememberImport(
+  claim: ClaimLib,
+  store: Storage,
+  identity: Identity,
+  saved: ProgressDoc | null,
+  campaign: Outlines["campaign"],
+  course: CourseProgress,
+  source: ImportSource,
+  fileOwner?: string,
+): void {
+  const remote = classCourse(saved);
+  const record = importRecord({
+    source,
+    at: new Date().toISOString(),
+    before: remote,
+    after: remote ? mergeCourseProgress(course, remote) : course,
+    campaign: Object.keys(claim.campaignRowsAhead(store, campaign, saved?.campaign)).length,
+    fileOwner,
+  });
+  // One still waiting from an earlier import is replaced: this one counts its work too (the class has neither).
+  if (importAddsWork(record)) rememberPendingImport(tabStorage(), { uid: identity.uid, record });
+}
+
+/**
+ * Brings back this student's own work, set aside on this computer when someone else signed in. The class copy
+ * (read at this sign-in) is newer, so the set-aside work only fills what it lacks. True when it changed what this
+ * browser holds (the page must then reload to show it); the sync after the reload sends it.
+ */
+function takeOwnBundle(claim: ClaimLib, store: Storage, context: SignInContext, campaign: Outlines["campaign"]) {
+  const { identity, saved } = context;
+  const own = claim.readBundles(store).find((bundle) => bundle.ownerUid === identity.uid);
   if (!own) return false;
-  const result = claim.takeBundle(store, own.id, campaign);
+  const result = claim.takeBundle(store, own.id, campaign, classCourse(saved));
   if (!result || !changedSomething(result)) return false;
-  rememberPendingImport(tabStorage(), { uid, source: "set-aside" });
+  rememberImport(claim, store, identity, saved, campaign, result.course, "set-aside");
   return true;
 }
 
 function cantClear(identity: Identity) {
+  // This page still holds the last student's work. Nothing of it may be saved here again, before or after.
+  freezeBrowserStorage();
   set({
     status: "signed-in",
     identity,
@@ -481,13 +528,15 @@ function cantClear(identity: Identity) {
 /**
  * This browser holds another student's work. It is set aside for them (they get it back when they sign in here
  * again), this student becomes the owner, and every tab reloads so nothing of the last student's is saved back.
+ * This student's own set-aside work comes back after the reload, once their class copy is read (settleClaim).
  */
 async function switchStudent(run: number, store: Storage, previous: string, identity: Identity): Promise<void> {
-  const [claim, { campaign }] = await Promise.all([loadClaim(), outlinesReady]);
+  const claim = await loadClaim();
   if (run !== identityRun || browserStorageFrozen() || readOwner(store) !== previous) return;
   // The last student's newest change may still be waiting in the course store. It belongs in their bundle.
   flushCourseProgress();
-  if (!claim.setAside(store, { ownerUid: previous })) {
+  // On a computer with a full set of bundles, this student's own is never the one that goes to make room.
+  if (!claim.setAside(store, { ownerUid: previous, keepFor: identity.uid })) {
     try {
       clearStudentStorage(store);
     } catch {
@@ -495,9 +544,12 @@ async function switchStudent(run: number, store: Storage, previous: string, iden
       return;
     }
   }
-  setOwner(store, identity.uid);
+  if (!setOwner(store, identity.uid)) {
+    // The last student's name is still on this browser. After a reload, whatever is here would go aside as theirs.
+    cantClear(identity);
+    return;
+  }
   pageOwner = identity.uid;
-  takeOwnBundle(claim, store, identity.uid, campaign);
   reloadEveryTab(store);
 }
 
@@ -525,7 +577,7 @@ async function settleClaim(context: SignInContext): Promise<void> {
   if (run !== identityRun || browserStorageFrozen()) return;
   const store = storage();
   if (!store) {
-    await beginSync(context, null);
+    await beginSync(context);
     return;
   }
   flushCourseProgress();
@@ -551,7 +603,7 @@ async function settleClaim(context: SignInContext): Promise<void> {
 
   // Work added just before a reload goes to the class first. Set-aside work can wait for the next sign-in.
   if (!readPendingImport(tabStorage(), identity.uid)) {
-    if (takeOwnBundle(claim, store, identity.uid, campaign)) {
+    if (takeOwnBundle(claim, store, context, campaign)) {
       reloadEveryTab(store);
       return;
     }
@@ -565,12 +617,33 @@ async function settleClaim(context: SignInContext): Promise<void> {
       return;
     }
   }
-  await beginSync(context, null);
+  await beginSync(context);
 }
 
 async function onIdentity(identity: Identity | null) {
   const run = ++identityRun;
   claimContext = null;
+  try {
+    await identityChanged(run, identity);
+  } catch (error) {
+    // Most likely a part of the site's code that didn't download (the site changed while this page was open).
+    console.error("The class sign-in couldn't finish.", error);
+    if (run !== identityRun) return;
+    stopSync?.();
+    set({
+      status: identity ? "signed-in" : "signed-out",
+      identity,
+      placement: NO_PLACEMENT,
+      saved: null,
+      sync: "off",
+      savedAt: undefined,
+      notice: DIDNT_LOAD,
+      claim: null,
+    });
+  }
+}
+
+async function identityChanged(run: number, identity: Identity | null) {
   if (!identity) {
     stopSync?.();
     set({
@@ -653,19 +726,28 @@ export async function answerClaim(yes: boolean): Promise<string> {
   const context = claimContext;
   const question = state.claim;
   if (state.status !== "claim" || !context || !question || context.run !== identityRun) return "";
+  try {
+    return await answer(context, question, yes);
+  } catch (error) {
+    console.error("The answer couldn't be saved.", error);
+    return DIDNT_LOAD;
+  }
+}
+
+async function answer(context: SignInContext, question: ClaimQuestion, yes: boolean): Promise<string> {
   const { identity } = context;
   const [claim, { campaign }] = await Promise.all([loadClaim(), outlinesReady]);
   if (claimContext !== context || browserStorageFrozen()) return "";
   const store = storage();
   if (!store) {
-    await beginSync(context, null);
+    await beginSync(context);
     return "";
   }
   if (question.kind === "local") {
     if (yes) {
       setOwner(store, identity.uid);
       pageOwner = identity.uid;
-      await beginSync(context, { uid: identity.uid, source: "this-computer" });
+      await beginSync(context, true);
       return "";
     }
     flushCourseProgress();
@@ -677,6 +759,7 @@ export async function answerClaim(yes: boolean): Promise<string> {
         return "This computer's saved work couldn't be moved. Reload the page, then try again.";
       }
     }
+    // If this doesn't save, nothing is lost: after the reload this browser is empty, and the student gets it then.
     setOwner(store, identity.uid);
     pageOwner = identity.uid;
     carryNotice(NOT_MINE_NOTICE);
@@ -686,14 +769,20 @@ export async function answerClaim(yes: boolean): Promise<string> {
   const bundleId = question.bundleId ?? "";
   if (yes) {
     flushCourseProgress();
-    const result = claim.takeBundle(store, bundleId, campaign);
+    // The student's class copy is newer than work left on a computer: the bundle only fills what it lacks.
+    const result = claim.takeBundle(store, bundleId, campaign, classCourse(context.saved));
     if (!result) return "That work couldn't be added on this computer. Try again, or tell your teacher.";
-    rememberPendingImport(tabStorage(), { uid: identity.uid, source: "set-aside" });
-    reloadEveryTab(store);
+    if (changedSomething(result)) {
+      rememberImport(claim, store, identity, context.saved, campaign, result.course, "set-aside");
+      reloadEveryTab(store);
+      return "";
+    }
+    // Nothing in it that this browser didn't have: no reload, nothing to record.
+    await beginSync(context);
     return "";
   }
   claim.declineBundle(store, bundleId, identity.uid);
-  await beginSync(context, null);
+  await beginSync(context);
   return "";
 }
 
@@ -776,6 +865,38 @@ function clearThisComputer(uid: string) {
 }
 
 /**
+ * The last save before signing out, which clears this browser. It carries everything this browser holds that the
+ * class may not have, not only what this tab queued: each of the student's other tabs queues only its own changes,
+ * and those queues stop as soon as this tab signs out. True when all of it got through.
+ */
+async function sendEverything(saves: SaveQueue): Promise<boolean> {
+  try {
+    const [claim, { campaign }] = await Promise.all([loadClaim(), outlinesReady]);
+    if (queue !== saves) return false;
+    // Left out when it is what the class has (see writePatch). A fresh browser's empty course isn't worth a document.
+    if (lastCourseText || !isEmptyCourseProgress(getCourseProgress())) saves.queueCourse();
+    const store = storage();
+    const ahead = store ? claim.campaignRowsAhead(store, campaign, state.saved?.campaign) : {};
+    for (const [moduleId, position] of Object.entries(ahead)) {
+      const next = nextCampaignRow(savedCampaign(moduleId), position);
+      if (next) saves.queueCampaign(moduleId, next);
+    }
+  } catch (error) {
+    console.error("Could not gather the last saves.", error);
+    return false;
+  }
+  // Code the Player is still holding goes in last: it is newer than the place saved in this browser.
+  runFlushHooks();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS);
+  });
+  const done = await Promise.race([saves.flushNow(), gaveUp]);
+  clearTimeout(timer);
+  return done && queue === saves;
+}
+
+/**
  * Sends the last saves, then signs out and clears this browser (the class has everything). When the saves can't
  * get through (no internet, or the class refuses them), it doesn't sign out: `unsaved` is true and the student can
  * choose to sign out anyway. Then this browser keeps the work, and it goes to the class the next time that student
@@ -786,14 +907,7 @@ export async function signOut(anyway = false): Promise<{ message: string; unsave
   const identity = state.identity;
   let saved = false;
   if (!anyway && saves) {
-    // Code the Player is still holding goes in this last save too.
-    runFlushHooks();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const gaveUp = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS);
-    });
-    const done = await Promise.race([saves.flushNow(), gaveUp]);
-    clearTimeout(timer);
+    const done = await sendEverything(saves);
     if (!done) {
       // When the class refuses saves, the internet isn't the problem.
       return { message: state.notice === SAVES_REFUSED ? REFUSED_AT_SIGN_OUT : UNSAVED_AT_SIGN_OUT, unsaved: true };
@@ -885,10 +999,19 @@ export function queueCampaign(moduleId: string, row: CampaignRowInput): void {
 /* The progress file                                                                                 */
 /* ------------------------------------------------------------------------------------------------ */
 
+/**
+ * True once it is settled that this browser's saved work is the signed-in student's and their sync runs. Until then
+ * (a question open, the class copy not loaded, the last student's work not cleared) it may be someone else's.
+ */
+function workIsTheirs(): boolean {
+  const { identity, status, sync } = state;
+  return status === "signed-in" && identity?.student === true && sync !== "off";
+}
+
 /** The student a progress file made now belongs to: the signed-in student, or nobody. */
 function fileStudent(): { name: string; email: string } | null {
-  const { identity, status } = state;
-  return status === "signed-in" && identity?.student ? { name: identity.displayName, email: identity.email } : null;
+  const { identity } = state;
+  return workIsTheirs() && identity ? { name: identity.displayName, email: identity.email } : null;
 }
 
 /** Saves a copy of this browser's saved work as a file. Returns an error message, or "". */
@@ -896,7 +1019,13 @@ export async function downloadProgress(): Promise<string> {
   const store = storage();
   if (!store) return NO_STORAGE;
   flushCourseProgress();
-  const { exportProgress, progressFileName } = await import("./transfer");
+  let transfer: typeof import("./transfer");
+  try {
+    transfer = await import("./transfer");
+  } catch {
+    return DIDNT_LOAD;
+  }
+  const { exportProgress, progressFileName } = transfer;
   const student = fileStudent();
   try {
     download(progressFileName(student?.name, new Date()), exportProgress(store, student), "application/json");
@@ -914,9 +1043,16 @@ export async function downloadProgress(): Promise<string> {
 export async function addProgressFile(text: string, confirmOther: (question: string) => boolean): Promise<string> {
   const { identity, status } = state;
   if (status !== "signed-in" || !identity?.student) return "Sign in with your school account first.";
+  if (!workIsTheirs()) return NOT_SAVING;
   const store = storage();
   if (!store) return NO_STORAGE;
-  const [transfer, { campaign }] = await Promise.all([import("./transfer"), outlinesReady]);
+  let loaded: [typeof import("./transfer"), ClaimLib, Outlines];
+  try {
+    loaded = await Promise.all([import("./transfer"), loadClaim(), outlinesReady]);
+  } catch {
+    return DIDNT_LOAD;
+  }
+  const [transfer, claim, { campaign }] = loaded;
   const parsed = transfer.parseProgressFile(text);
   if (!parsed.ok) return parsed.error;
   const from = parsed.file.student;
@@ -925,14 +1061,12 @@ export async function addProgressFile(text: string, confirmOther: (question: str
     if (!confirmOther(`This file is from ${from.name || from.email}. Add it to your account anyway?`)) return "";
     fileOwner = from.email;
   }
-  if (state.identity?.uid !== identity.uid || state.status !== "signed-in" || browserStorageFrozen()) return "";
+  if (state.identity?.uid !== identity.uid || !workIsTheirs() || browserStorageFrozen()) return "";
   flushCourseProgress();
   const result = transfer.mergeIntoBrowser(store, parsed.file, campaign);
   if (!result) return "That file couldn't be added. This computer may be out of room for saved work.";
   if (!changedSomething(result)) return "That file has nothing that isn't already here.";
-  const pending: PendingImport = { uid: identity.uid, source: "file" };
-  if (fileOwner) pending.fileOwner = fileOwner;
-  rememberPendingImport(tabStorage(), pending);
+  rememberImport(claim, store, identity, state.saved, campaign, result.course, "file", fileOwner);
   reloadEveryTab(store);
   return "";
 }

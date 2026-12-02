@@ -59,8 +59,32 @@ export function importRecord(input: {
   return record;
 }
 
+/**
+ * True when the import added work the teacher sees counted. One that only brought code, settings or pages read is
+ * not worth a record: an "Imported" tag with nothing in it would only puzzle the teacher.
+ */
+export function importAddsWork(record: ImportRecord): boolean {
+  return record.tasksDone > 0 || record.quizzes > 0 || record.campaign > 0;
+}
+
 function count(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/** One record, or null when it is broken. */
+function cleanRecord(raw: unknown): ImportRecord | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const entry = raw as Record<string, unknown>;
+  if (typeof entry.at !== "string" || !SOURCES.includes(entry.source as ImportSource)) return null;
+  const record: ImportRecord = {
+    at: entry.at,
+    source: entry.source as ImportSource,
+    tasksDone: count(entry.tasksDone),
+    quizzes: count(entry.quizzes),
+    campaign: count(entry.campaign),
+  };
+  if (typeof entry.fileOwner === "string" && entry.fileOwner) record.fileOwner = entry.fileOwner;
+  return record;
 }
 
 /** The records in a class document, with anything broken left out (the document is written by a browser). */
@@ -68,18 +92,8 @@ export function normalizeImports(value: unknown): ImportRecords {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
   const records: ImportRecords = {};
   for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const entry = raw as Record<string, unknown>;
-    if (typeof entry.at !== "string" || !SOURCES.includes(entry.source as ImportSource)) continue;
-    const record: ImportRecord = {
-      at: entry.at,
-      source: entry.source as ImportSource,
-      tasksDone: count(entry.tasksDone),
-      quizzes: count(entry.quizzes),
-      campaign: count(entry.campaign),
-    };
-    if (typeof entry.fileOwner === "string" && entry.fileOwner) record.fileOwner = entry.fileOwner;
-    records[id] = record;
+    const record = cleanRecord(raw);
+    if (record) records[id] = record;
   }
   return records;
 }
@@ -165,12 +179,13 @@ export function importLines(
 
 /**
  * sessionStorage key for an import that a reload comes between: the work is added to this browser, the page
- * reloads, and the sync after the reload sends it with this record. sessionStorage belongs to one tab, so only the
- * tab that did the import sends its record.
+ * reloads, and the sync after the reload sends this record. The record is made before the reload, against the class
+ * copy as it was then: after the reload, another tab may send the work first, and the class copy would then show
+ * nothing new. sessionStorage belongs to one tab, so only the tab that did the import sends its record.
  */
 export const PENDING_IMPORT_KEY = "emberkeep-pending-import";
 
-export type PendingImport = { uid: string; source: ImportSource; fileOwner?: string };
+export type PendingImport = { uid: string; record: ImportRecord };
 
 export function rememberPendingImport(store: Pick<Storage, "setItem"> | null, pending: PendingImport): boolean {
   if (!store) return false;
@@ -182,7 +197,7 @@ export function rememberPendingImport(store: Pick<Storage, "setItem"> | null, pe
   }
 }
 
-/** The import waiting for this student, or null. One left by another account is thrown away. */
+/** The import waiting for this student, or null. One left by another account, or a broken one, is thrown away. */
 export function readPendingImport(
   store: Pick<Storage, "getItem" | "removeItem"> | null,
   uid: string,
@@ -198,13 +213,12 @@ export function readPendingImport(
     return null;
   }
   const entry = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-  if (entry.uid !== uid || !SOURCES.includes(entry.source as ImportSource)) {
+  const record = entry.uid === uid ? cleanRecord(entry.record) : null;
+  if (!record) {
     forgetPendingImport(store);
     return null;
   }
-  const pending: PendingImport = { uid, source: entry.source as ImportSource };
-  if (typeof entry.fileOwner === "string" && entry.fileOwner) pending.fileOwner = entry.fileOwner;
-  return pending;
+  return { uid, record };
 }
 
 export function forgetPendingImport(store: Pick<Storage, "removeItem"> | null): void {

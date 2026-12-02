@@ -76,8 +76,15 @@ export function AccountBar({ campaign, units }: Props) {
     setBusy(true);
     setError("");
     setUnsaved(false);
-    const message = await action();
-    setBusy(false);
+    let message = "";
+    try {
+      message = await action();
+    } catch {
+      // Most likely a part of the site that didn't download. The buttons must still work afterwards.
+      message = "Something went wrong. Reload the page, then try again.";
+    } finally {
+      setBusy(false);
+    }
     setError(message);
   }
 
@@ -86,9 +93,13 @@ export function AccountBar({ campaign, units }: Props) {
     setLeaving(true);
     setError("");
     setUnsaved(false);
-    const result = await signOut(anyway);
-    setBusy(false);
-    setLeaving(false);
+    let result = { message: "Sign-out didn't work. Try again.", unsaved: false };
+    try {
+      result = await signOut(anyway);
+    } finally {
+      setBusy(false);
+      setLeaving(false);
+    }
     setError(result.message);
     setUnsaved(result.unsaved);
   }
@@ -160,6 +171,8 @@ export function AccountBar({ campaign, units }: Props) {
   const claim = cloud.status === "claim" ? cloud.claim : null;
   const saving = identity?.student && !claim ? syncText(cloud.sync, cloud.savedAt) : "";
   const student = identity?.student === true && cloud.status === "signed-in";
+  // Only once this browser's saved work is known to be theirs: until then it may be someone else's.
+  const ownWork = student && cloud.sync !== "off";
 
   return (
     <section className="account-bar" aria-label="Class account" data-testid="account-bar">
@@ -230,7 +243,7 @@ export function AccountBar({ campaign, units }: Props) {
           </button>
         </form>
       ) : null}
-      {student ? (
+      {ownWork ? (
         <details className="account-file" data-testid="progress-file">
           <summary>Your progress</summary>
           <p className="account-line">

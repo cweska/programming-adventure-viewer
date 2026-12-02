@@ -5,7 +5,7 @@ import { campaignOutline } from "../lesson/modules";
 import { saveKey } from "../lesson/save-format";
 import { SET_ASIDE_KEY } from "./claim";
 import type { Identity, ProgressDoc } from "./client";
-import { PENDING_IMPORT_KEY } from "./imports";
+import { MAX_IMPORTS, PENDING_IMPORT_KEY, importId, type ImportRecord } from "./imports";
 import { OWNER_KEY } from "./owner";
 import { exportProgress } from "./transfer";
 
@@ -237,6 +237,8 @@ function courseWith(...keys: string[]): CourseProgress {
 const EMBER = campaignOutline().find((module) => module.id === "emberkeep");
 if (!EMBER) throw new Error("the Emberkeep warm-up should be in the campaign");
 const EMBER_LESSON = EMBER.lessons[0];
+const LAST_PART = EMBER_LESSON.beats.length - 1;
+if (LAST_PART <= 3) throw new Error("the Emberkeep warm-up should have more than four parts");
 
 /** Emberkeep's save, at a part (0 = the start, where every module opened once is saved). */
 function emberSave(part: number): string {
@@ -258,6 +260,16 @@ function emberSave(part: number): string {
 /** One task done in Intro to Python, and Emberkeep at part 4: work, saved in this browser. */
 function workedHere(): Record<string, string> {
   return { [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")), [saveKey("emberkeep")]: emberSave(3) };
+}
+
+/** An import record made at minute `minute` of 10:00 on Dec 2, under the id the session gives it. */
+function pastImport(minute: number): [string, ImportRecord] {
+  const at = `2026-12-02T10:${String(minute).padStart(2, "0")}:00.000Z`;
+  return [importId(at), { at, source: "file", tasksDone: 1, quizzes: 0, campaign: 0 }];
+}
+
+function refusal() {
+  return Object.assign(new Error("Missing or insufficient permissions."), { code: "permission-denied" });
 }
 
 function classDoc(uid: string, course: CourseProgress | null, patch: Partial<ProgressDoc> = {}): ProgressDoc {
@@ -368,6 +380,100 @@ describe("work saved before accounts", () => {
     expect(sent[1].course).toBeDefined();
   });
 
+  it("keeps the record when a refusal may only mean the document is gone, and sends it with the class", async () => {
+    openTab({ [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) });
+    const m = await load();
+    // The document was there at sign-in; a teacher removed it before the first save.
+    vi.mocked(m.client.readOwnProgress).mockResolvedValueOnce(classDoc("uid-ben", null)).mockResolvedValue(null);
+    vi.mocked(m.client.saveOwnProgress).mockRejectedValueOnce(refusal());
+    await signIn(m, "uid-ben");
+    await m.session.answerClaim(true);
+    await settle();
+    expect(await m.session.flushCloudSaves()).toBe(true);
+    const calls = vi.mocked(m.client.saveOwnProgress).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0][1]).toBeNull();
+    expect(calls[1][1]).toEqual({ classroomId: "", classroomName: "", joinCode: "" });
+    expect(calls[1][2].imports).toEqual(calls[0][2].imports);
+  });
+
+  it("drops the record once the rules turn it away a second time, so the work still gets through", async () => {
+    openTab({ [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) });
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classDoc("uid-ben", null));
+    vi.mocked(m.client.saveOwnProgress).mockRejectedValueOnce(refusal()).mockRejectedValueOnce(refusal());
+    await signIn(m, "uid-ben");
+    await m.session.answerClaim(true);
+    await settle();
+    expect(await m.session.flushCloudSaves()).toBe(false);
+    expect(await m.session.flushCloudSaves()).toBe(true);
+    const sent = writes(m);
+    expect(sent.map((fields) => fields.imports !== undefined)).toEqual([true, true, false]);
+    expect(sent[2].course).toBeDefined();
+  });
+
+  it("keeps the newest records, dropping the oldest in the same write", async () => {
+    openTab(workedHere());
+    const m = await load();
+    const imports = Object.fromEntries(Array.from({ length: MAX_IMPORTS }, (_, minute) => pastImport(minute)));
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classDoc("uid-ben", null, { imports }));
+    await signIn(m, "uid-ben");
+    await m.session.answerClaim(true);
+    await settle();
+    const [call] = vi.mocked(m.client.saveOwnProgress).mock.calls;
+    expect(call[3]).toEqual([pastImport(0)[0]]);
+    const [added] = Object.keys(call[2].imports ?? {});
+    const kept = Object.keys(m.session.cloudState().saved?.imports ?? {});
+    expect(kept).toHaveLength(MAX_IMPORTS);
+    expect(kept).toContain(added);
+    expect(kept).not.toContain(pastImport(0)[0]);
+  });
+
+  it("sends work that is only typed code without a record (it adds nothing the teacher counts)", async () => {
+    const typed = withExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "print('hi')" }));
+    openTab({ [PROGRESS_KEY]: JSON.stringify(typed(emptyProgress())) });
+    const m = await load();
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState().status).toBe("claim");
+    await m.session.answerClaim(true);
+    await settle();
+    const sent = writes(m);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].course).toBeDefined();
+    expect(sent[0].imports).toBeUndefined();
+  });
+
+  it("goes on in a tab whose question another tab answered", async () => {
+    const tab = openTab(workedHere());
+    const m = await load();
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState().status).toBe("claim");
+    // "Yes" in another tab: that tab sends the work with its record. This one only catches up.
+    tab.localStorage.values.set(OWNER_KEY, "uid-ben");
+    tab.storageEvent({ key: OWNER_KEY, newValue: "uid-ben" });
+    await settle();
+    expect(m.session.cloudState()).toMatchObject({ status: "signed-in", claim: null });
+    expect(tab.location.reload).not.toHaveBeenCalled();
+    expect(writes(m).every((fields) => fields.imports === undefined)).toBe(true);
+  });
+
+  it("on No, clears the work when there is no room to set it aside", async () => {
+    const tab = openTab(workedHere());
+    const m = await load();
+    await signIn(m, "uid-ben");
+    const setItem = tab.localStorage.setItem;
+    tab.localStorage.setItem = (key, value) => {
+      if (key === SET_ASIDE_KEY) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem(key, value);
+    };
+    expect(await m.session.answerClaim(false)).toBe("");
+    expect(tab.location.reload).toHaveBeenCalledTimes(1);
+    expect(tab.localStorage.getItem(PROGRESS_KEY)).toBeNull();
+    expect(tab.localStorage.getItem(saveKey("emberkeep"))).toBeNull();
+    expect(tab.localStorage.getItem(OWNER_KEY)).toBe("uid-ben");
+    expect(m.client.saveOwnProgress).not.toHaveBeenCalled();
+  });
+
   it("on No, sets it aside for whoever it belongs to and starts this student fresh", async () => {
     const tab = openTab(workedHere());
     const m = await load();
@@ -418,9 +524,10 @@ describe("work saved before accounts", () => {
     expect(JSON.parse(tab.localStorage.getItem(PROGRESS_KEY) ?? "{}")).toEqual(
       courseWith("unit-1/hello/one", "unit-1/hello/two"),
     );
-    expect(JSON.parse(tab.sessionStorage.getItem(PENDING_IMPORT_KEY) ?? "{}")).toEqual({
+    // What it adds over the class copy is worked out now, before another tab can send the work itself.
+    expect(JSON.parse(tab.sessionStorage.getItem(PENDING_IMPORT_KEY) ?? "{}")).toMatchObject({
       uid: "uid-ben",
-      source: "set-aside",
+      record: { source: "set-aside", tasksDone: 1, quizzes: 0, campaign: 0 },
     });
     expect(m.client.saveOwnProgress).not.toHaveBeenCalled();
 
@@ -433,6 +540,53 @@ describe("work saved before accounts", () => {
       expect.objectContaining({ source: "set-aside", tasksDone: 1, campaign: 0 }),
     ]);
     expect(after.tab.sessionStorage.getItem(PENDING_IMPORT_KEY)).toBeNull();
+  });
+
+  it("on Yes to set-aside work the class already has, goes on without a reload or a record", async () => {
+    const bundle = {
+      id: "b1",
+      savedAt: "2026-12-01T09:00:00.000Z",
+      declinedBy: [],
+      keys: { [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/two")) },
+    };
+    const own = JSON.stringify(courseWith("unit-1/hello/one", "unit-1/hello/two"));
+    const tab = openTab({ [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: own, [SET_ASIDE_KEY]: JSON.stringify([bundle]) });
+    const m = await load();
+    const classCopy = classDoc("uid-ben", courseWith("unit-1/hello/one", "unit-1/hello/two"));
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classCopy);
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState().claim?.kind).toBe("set-aside");
+    expect(await m.session.answerClaim(true)).toBe("");
+    await settle();
+    expect(m.session.cloudState().status).toBe("signed-in");
+    expect(tab.location.reload).not.toHaveBeenCalled();
+    expect(tab.sessionStorage.getItem(PENDING_IMPORT_KEY)).toBeNull();
+    expect(m.claim.readBundles(tab.localStorage)).toEqual([]);
+    expect(m.client.saveOwnProgress).not.toHaveBeenCalled();
+  });
+
+  it("waits to ask about set-aside work until an import from before the reload has gone to the class", async () => {
+    const bundle = {
+      id: "b1",
+      savedAt: "2026-12-01T09:00:00.000Z",
+      declinedBy: [],
+      keys: { [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/two")) },
+    };
+    const [, record] = pastImport(1);
+    const tab = openTab(
+      {
+        [OWNER_KEY]: "uid-ben",
+        [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")),
+        [SET_ASIDE_KEY]: JSON.stringify([bundle]),
+      },
+      { [PENDING_IMPORT_KEY]: JSON.stringify({ uid: "uid-ben", record }) },
+    );
+    const m = await load();
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState()).toMatchObject({ status: "signed-in", claim: null });
+    expect(Object.values(writes(m)[0]?.imports ?? {})).toEqual([record]);
+    expect(m.claim.readBundles(tab.localStorage)).toHaveLength(1);
+    expect(tab.sessionStorage.getItem(PENDING_IMPORT_KEY)).toBeNull();
   });
 
   it("on No to set-aside work, remembers it and goes on", async () => {
@@ -452,22 +606,103 @@ describe("work saved before accounts", () => {
     expect(m.claim.readBundles(tab.localStorage)[0].declinedBy).toEqual(["uid-ben"]);
   });
 
-  it("brings back a student's own set-aside work in the same reload that sets the last student's aside", async () => {
-    const bens = { id: "b-ben", savedAt: "2026-12-01T09:00:00.000Z", ownerUid: "uid-ben", declinedBy: [], keys: {
-      [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/two")),
-    } };
+  it("sets the last student's work aside, then brings back this student's own under their newer class copy", async () => {
+    const monday = withExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "print('monday')" }));
+    const bens = {
+      id: "b-ben",
+      savedAt: "2026-12-01T09:00:00.000Z",
+      ownerUid: "uid-ben",
+      declinedBy: [],
+      keys: { [PROGRESS_KEY]: JSON.stringify(monday(courseWith("unit-1/hello/two"))) },
+    };
     const tab = openTab({
       [OWNER_KEY]: "uid-ava",
-      [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")),
+      [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/three")),
       [SET_ASIDE_KEY]: JSON.stringify([bens]),
     });
     const m = await load();
     await signIn(m, "uid-ben");
     expect(tab.location.reload).toHaveBeenCalledTimes(1);
     expect(tab.localStorage.getItem(OWNER_KEY)).toBe("uid-ben");
-    expect(JSON.parse(tab.localStorage.getItem(PROGRESS_KEY) ?? "{}")).toEqual(courseWith("unit-1/hello/two"));
+    expect(tab.localStorage.getItem(PROGRESS_KEY)).toBeNull();
+    expect(m.claim.readBundles(tab.localStorage).map((bundle) => bundle.ownerUid)).toEqual(["uid-ben", "uid-ava"]);
+
+    // At home on Tuesday, Ben rewrote that exercise and finished it. The class copy has that.
+    const tuesday = withExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "print('tuesday')" }));
+    const classCopy = classDoc("uid-ben", tuesday(courseWith("unit-1/hello/one")));
+    const after = await reloaded(tab);
+    vi.mocked(after.m.client.readOwnProgress).mockResolvedValue(classCopy);
+    await signIn(after.m, "uid-ben");
+    expect(after.tab.location.reload).toHaveBeenCalledTimes(1);
+    const course = JSON.parse(after.tab.localStorage.getItem(PROGRESS_KEY) ?? "{}");
+    expect(course.exercises["unit-1/hello/one"]).toMatchObject({ code: "print('tuesday')", done: true });
+    expect(course.exercises["unit-1/hello/two"].done).toBe(true);
+    expect(after.m.claim.readBundles(after.tab.localStorage).map((bundle) => bundle.ownerUid)).toEqual(["uid-ava"]);
+
+    const last = await reloaded(after.tab);
+    vi.mocked(last.m.client.readOwnProgress).mockResolvedValue(classCopy);
+    await signIn(last.m, "uid-ben");
+    const sent = writes(last.m);
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0].course ?? "{}").exercises["unit-1/hello/one"].code).toBe("print('tuesday')");
+    expect(Object.values(sent[0].imports ?? {})).toEqual([
+      expect.objectContaining({ source: "set-aside", tasksDone: 1, quizzes: 0, campaign: 0 }),
+    ]);
+  });
+
+  it("keeps the signing-in student's own bundle on a computer that has a full set", async () => {
+    const bundles = Array.from({ length: 8 }, (_, index) => ({
+      id: `b${index}`,
+      savedAt: `2026-12-01T0${index}:00:00.000Z`,
+      ownerUid: index === 0 ? "uid-ben" : `uid-s${index}`,
+      declinedBy: [],
+      keys: { [PROGRESS_KEY]: JSON.stringify(courseWith(`unit-1/hello/${index}`)) },
+    }));
+    const tab = openTab({
+      [OWNER_KEY]: "uid-ava",
+      [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/ava")),
+      [SET_ASIDE_KEY]: JSON.stringify(bundles),
+    });
+    const m = await load();
+    await signIn(m, "uid-ben");
+    const owners = m.claim.readBundles(tab.localStorage).map((bundle) => bundle.ownerUid);
+    expect(owners).toHaveLength(8);
+    expect(owners).toContain("uid-ben");
+    expect(owners).toContain("uid-ava");
+    expect(owners).not.toContain("uid-s1");
+  });
+
+  it("clears the last student's work when it can't be set aside", async () => {
+    const tab = openTab(await avaWasHere());
+    const m = await load();
+    const setItem = tab.localStorage.setItem;
+    tab.localStorage.setItem = (key, value) => {
+      if (key === SET_ASIDE_KEY) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem(key, value);
+    };
+    await signIn(m, "uid-ben");
+    expect(tab.location.reload).toHaveBeenCalledTimes(1);
+    expect(tab.localStorage.getItem(PROGRESS_KEY)).toBeNull();
+    expect(tab.localStorage.getItem(SET_ASIDE_KEY)).toBeNull();
+    expect(tab.localStorage.getItem(OWNER_KEY)).toBe("uid-ben");
+  });
+
+  it("stops without a reload when the new owner can't be saved, so nothing is set aside under the wrong name", async () => {
+    const tab = openTab(await avaWasHere());
+    const m = await load();
+    const setItem = tab.localStorage.setItem;
+    tab.localStorage.setItem = (key, value) => {
+      if (key === OWNER_KEY) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem(key, value);
+    };
+    await signIn(m, "uid-ben");
+    expect(tab.location.reload).not.toHaveBeenCalled();
+    expect(m.session.cloudState()).toMatchObject({ status: "signed-in", sync: "off" });
+    expect(m.session.cloudState().notice).toContain("couldn't be cleared");
+    // Nothing more of this page (it still shows Ava's work) is saved here, and no file can be added to Ben's.
+    expect(m.freeze.browserStorageFrozen()).toBe(true);
+    expect(await m.session.addProgressFile("{}", () => true)).not.toBe("");
     expect(m.claim.readBundles(tab.localStorage).map((bundle) => bundle.ownerUid)).toEqual(["uid-ava"]);
-    expect(tab.sessionStorage.getItem(PENDING_IMPORT_KEY)).toContain("set-aside");
   });
 });
 
@@ -501,6 +736,56 @@ describe("signing in on this browser again", () => {
     expect(sent[0].course).toBeDefined();
     expect(Object.keys(sent[0].campaign ?? {})).toEqual(["emberkeep"]);
     expect(sent[0].imports).toBeUndefined();
+  });
+
+  it("sends an import's record even when another tab already sent the work", async () => {
+    const [id, record] = pastImport(1);
+    const tab = openTab(
+      { [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) },
+      { [PENDING_IMPORT_KEY]: JSON.stringify({ uid: "uid-ben", record }) },
+    );
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classDoc("uid-ben", courseWith("unit-1/hello/one")));
+    await signIn(m, "uid-ben");
+    expect(writes(m)).toEqual([{ imports: { [id]: record } }]);
+    expect(tab.sessionStorage.getItem(PENDING_IMPORT_KEY)).toBeNull();
+  });
+
+  it("forgets an import's record the class already has", async () => {
+    const [id, record] = pastImport(1);
+    const tab = openTab(
+      { [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) },
+      { [PENDING_IMPORT_KEY]: JSON.stringify({ uid: "uid-ben", record }) },
+    );
+    const m = await load();
+    const classCopy = classDoc("uid-ben", courseWith("unit-1/hello/one"), { imports: { [id]: record } });
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classCopy);
+    await signIn(m, "uid-ben");
+    expect(m.client.saveOwnProgress).not.toHaveBeenCalled();
+    expect(tab.sessionStorage.getItem(PENDING_IMPORT_KEY)).toBeNull();
+  });
+
+  it("says to reload when part of the site doesn't download, instead of waiting forever", async () => {
+    openTab({ [OWNER_KEY]: "uid-ben" });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.resetModules();
+    vi.doMock("./claim", () => {
+      throw new Error("Loading chunk failed.");
+    });
+    try {
+      const session = await import("./session");
+      session.provideOutlines([], UNITS);
+      session.startCloud();
+      await settle();
+      auth.listener?.(student("uid-ben"));
+      await settle();
+      expect(session.cloudState()).toMatchObject({ status: "signed-in", sync: "off" });
+      expect(session.cloudState().notice).toContain("Reload the page");
+      expect(await session.addProgressFile("{}", () => true)).not.toBe("");
+    } finally {
+      vi.doUnmock("./claim");
+      vi.mocked(console.error).mockRestore();
+    }
   });
 
   it("sends nothing when the class already has it all", async () => {
@@ -555,6 +840,42 @@ describe("signing out", () => {
       status: "signed-out",
       notice: after.m.session.SIGNED_OUT_NOTICE,
     });
+  });
+
+  it("first sends what the student's other tabs saved in this browser, since their queues stop", async () => {
+    const tab = openTab({ [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) });
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classDoc("uid-ben", courseWith("unit-1/hello/one")));
+    await signIn(m, "uid-ben");
+    expect(m.client.saveOwnProgress).not.toHaveBeenCalled();
+
+    // Another tab finished a task and moved Emberkeep on. Both are saved in this browser; that tab hasn't sent them.
+    const newer = JSON.stringify(courseWith("unit-1/hello/one", "unit-1/hello/two"));
+    tab.localStorage.setItem(PROGRESS_KEY, newer);
+    tab.storageEvent({ key: PROGRESS_KEY, newValue: newer });
+    tab.localStorage.setItem(saveKey("emberkeep"), emberSave(LAST_PART));
+
+    expect(await m.session.signOut()).toEqual({ message: "", unsaved: false });
+    const sent = writes(m);
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0].course ?? "{}")).toEqual(courseWith("unit-1/hello/one", "unit-1/hello/two"));
+    expect(sent[0].campaign?.emberkeep).toMatchObject({ beatId: EMBER_LESSON.beats[LAST_PART] });
+    expect(tab.localStorage.getItem(PROGRESS_KEY)).toBeNull();
+  });
+
+  it("doesn't clear another tab's work when it can't be sent", async () => {
+    const tab = openTab({ [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) });
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classDoc("uid-ben", courseWith("unit-1/hello/one")));
+    vi.mocked(m.client.saveOwnProgress).mockRejectedValue(new Error("offline"));
+    await signIn(m, "uid-ben");
+    const newer = JSON.stringify(courseWith("unit-1/hello/one", "unit-1/hello/two"));
+    tab.localStorage.setItem(PROGRESS_KEY, newer);
+    tab.storageEvent({ key: PROGRESS_KEY, newValue: newer });
+
+    expect(await m.session.signOut()).toMatchObject({ unsaved: true });
+    expect(m.client.signOutOfClass).not.toHaveBeenCalled();
+    expect(tab.localStorage.getItem(PROGRESS_KEY)).toBe(newer);
   });
 
   it("keeps the work on this computer when the student signs out anyway with saves not through", async () => {
@@ -614,10 +935,9 @@ describe("adding a progress file", () => {
     expect(JSON.parse(tab.localStorage.getItem(PROGRESS_KEY) ?? "{}")).toEqual(
       courseWith("unit-1/hello/one", "unit-1/hello/two"),
     );
-    expect(JSON.parse(tab.sessionStorage.getItem(PENDING_IMPORT_KEY) ?? "{}")).toEqual({
+    expect(JSON.parse(tab.sessionStorage.getItem(PENDING_IMPORT_KEY) ?? "{}")).toMatchObject({
       uid: "uid-ben",
-      source: "file",
-      fileOwner: "ava@school.org",
+      record: { source: "file", fileOwner: "ava@school.org", tasksDone: 1 },
     });
 
     const after = await reloaded(tab);

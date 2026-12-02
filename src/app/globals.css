@@ -1734,6 +1734,15 @@ button.account-quiet {
   margin: 0;
 }
 
+/* The page waits while the question above is open (ClaimGate). The box itself adds nothing to the layout. */
+.claim-gate {
+  display: contents;
+}
+
+.claim-gate[inert] > * {
+  opacity: 0.45;
+}
+
 .account-file summary {
   cursor: pointer;
   color: var(--metal);

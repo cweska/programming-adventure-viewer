@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Fraunces, IBM_Plex_Mono } from "next/font/google";
 import Link from "next/link";
 import { AccountBar } from "../components/cloud/AccountBar";
+import { ClaimGate } from "../components/cloud/ClaimGate";
 import { publishedUnits } from "../lib/course/registry";
 import { campaignOutline } from "../lib/lesson/modules";
 import "./globals.css";
@@ -42,7 +43,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </nav>
         </header>
         <AccountBar campaign={campaign} units={units} />
-        {children}
+        <ClaimGate>{children}</ClaimGate>
       </body>
     </html>
   );

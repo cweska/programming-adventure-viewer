@@ -58,8 +58,8 @@ project: deploying these rules there would replace that app's rules.
 
    Deploy the rules before you merge site changes that save new fields. The rules refuse fields they don't know, so
    until the new rules are deployed, every save from the new site would fail. (The import records are one such
-   field. A save that carries one and is refused is sent again without it, so students' work still gets through,
-   but the record is lost.)
+   field. When the rules keep refusing a save that carries one, it is sent again without it, so students' work
+   still gets through, but the record is lost.)
 7. **Make yourself the teacher.** *Firestore Database > Start collection*: collection `admins`, document ID your
    school email in lower case (`carter.weska@cottonwoodclassical.org`), one field such as `name` = your name.
    Add another document for any other teacher.
@@ -100,7 +100,7 @@ address from that file.
 
 Before class accounts, progress was saved only in each browser, and a student can still work without signing in.
 The first time a student signs in on a browser that holds work nobody has claimed, the site asks before anything
-goes to the class:
+goes to the class (the rest of the page waits until they answer, so new work doesn't get mixed in with it):
 
 > This computer has saved work from before you signed in: Intro to Python: Units 1–3, 14 tasks done; Leylines
 > Awaken: part 5 of 8. Is it yours?
@@ -109,7 +109,8 @@ goes to the class:
   lost), and the teacher view shows an *Imported* tag under their name with what it added.
 - **No, it isn't mine**: the work is set aside on that computer, and the student starts from their own class copy.
   The next student who signs in there is asked about it ("Someone set aside saved work on this computer…"). A
-  student who said no isn't asked again. A computer keeps at most 8 set-aside bundles; the oldest goes first.
+  student who said no isn't asked again. A computer keeps at most 8 set-aside bundles; the oldest goes first
+  (never the one of the student who is signing in).
 - Opening pages or a campaign module without doing anything doesn't count as work, so nobody is asked about that.
 
 **The progress file.** *Your progress* in the account strip has *Download my progress* (a `.json` file with this
@@ -123,11 +124,13 @@ progress*.
 
 A browser keeps one student's progress.
 
-- **Sign out** first sends anything not yet saved to the class. Once the class has it all, the browser's copy is
-  cleared and the page reloads with "Signed out. Your work is saved to your class." The next student starts fresh.
+- **Sign out** first sends anything not yet saved to the class, from every tab the student has open. Once the class
+  has it all, the browser's copy is cleared and the page reloads with "Signed out. Your work is saved to your
+  class." The next student starts fresh.
 - If the last save can't get through (no internet, or the class isn't taking saves), the student can choose *Sign
   out anyway*. The work then stays on that computer, and goes to the class the next time that student signs in
   there.
 - If a student never signs out and a different student signs in on the same browser, the last student's work is
   set aside for them (not deleted), and the page reloads with the new student's own progress. When the first
-  student signs in there again, their set-aside work comes back without a question.
+  student signs in there again, their set-aside work comes back without a question. Their class copy is newer, so
+  it keeps its code and choices; the set-aside work only adds what the class copy is missing.

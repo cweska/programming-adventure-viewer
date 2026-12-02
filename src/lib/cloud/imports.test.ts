@@ -4,6 +4,7 @@ import {
   MAX_IMPORTS,
   PENDING_IMPORT_KEY,
   forgetPendingImport,
+  importAddsWork,
   importId,
   importLine,
   importLines,
@@ -79,6 +80,13 @@ describe("importRecord", () => {
     );
     expect("fileOwner" in importRecord({ source: "file", at: at(1), before: null, after, campaign: 0 })).toBe(false);
   });
+
+  it("is only worth keeping when it added work the teacher sees counted", () => {
+    expect(importAddsWork(record(1, { tasksDone: 0 }))).toBe(false);
+    expect(importAddsWork(record(1, { tasksDone: 0, quizzes: 1 }))).toBe(true);
+    expect(importAddsWork(record(1, { tasksDone: 0, campaign: 1 }))).toBe(true);
+    expect(importAddsWork(record(1))).toBe(true);
+  });
 });
 
 describe("keeping the newest records", () => {
@@ -143,10 +151,11 @@ describe("what the teacher reads", () => {
 });
 
 describe("an import waiting over a reload", () => {
-  it("is kept for its own student only", () => {
+  it("is kept for its own student only, record and all", () => {
     const tab = memoryStorage();
-    expect(rememberPendingImport(tab, { uid: "ava", source: "file", fileOwner: "ben@x.org" })).toBe(true);
-    expect(readPendingImport(tab, "ava")).toEqual({ uid: "ava", source: "file", fileOwner: "ben@x.org" });
+    const pending = { uid: "ava", record: record(1, { source: "file", fileOwner: "ben@x.org" }) };
+    expect(rememberPendingImport(tab, pending)).toBe(true);
+    expect(readPendingImport(tab, "ava")).toEqual(pending);
     // Still there until the write that sends it works.
     expect(readPendingImport(tab, "ava")).not.toBeNull();
     forgetPendingImport(tab);
@@ -155,13 +164,17 @@ describe("an import waiting over a reload", () => {
 
   it("throws away one left for another account, or one that is broken", () => {
     const tab = memoryStorage();
-    rememberPendingImport(tab, { uid: "ava", source: "set-aside" });
+    rememberPendingImport(tab, { uid: "ava", record: record(1, { source: "set-aside" }) });
     expect(readPendingImport(tab, "ben")).toBeNull();
     expect(tab.values.has(PENDING_IMPORT_KEY)).toBe(false);
     tab.setItem(PENDING_IMPORT_KEY, "{not json");
     expect(readPendingImport(tab, "ava")).toBeNull();
     expect(tab.values.has(PENDING_IMPORT_KEY)).toBe(false);
+    // From before records were kept with it: only a source, no record.
+    tab.setItem(PENDING_IMPORT_KEY, JSON.stringify({ uid: "ava", source: "file" }));
+    expect(readPendingImport(tab, "ava")).toBeNull();
+    expect(tab.values.has(PENDING_IMPORT_KEY)).toBe(false);
     expect(readPendingImport(null, "ava")).toBeNull();
-    expect(rememberPendingImport(null, { uid: "ava", source: "file" })).toBe(false);
+    expect(rememberPendingImport(null, { uid: "ava", record: record(1) })).toBe(false);
   });
 });

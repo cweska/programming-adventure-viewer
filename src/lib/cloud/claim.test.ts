@@ -215,6 +215,22 @@ describe("setting work aside", () => {
     expect(new Set(bundles.map((bundle) => bundle.id)).size).toBe(MAX_SET_ASIDE);
   });
 
+  it("never pushes out the bundle of the student who is signing in", () => {
+    const store = memoryStorage();
+    for (let index = 0; index < MAX_SET_ASIDE; index += 1) {
+      store.setItem(PROGRESS_KEY, JSON.stringify({ ...emptyProgress(), read: { [`u/${index}`]: true } }));
+      expect(setAside(store, { ownerUid: `uid-${index}` })).toBe(true);
+    }
+    // uid-0 has the oldest bundle, and signs in while uid-ava's work is set aside.
+    store.setItem(PROGRESS_KEY, courseWork);
+    expect(setAside(store, { ownerUid: "uid-ava", keepFor: "uid-0" })).toBe(true);
+    const owners = readBundles(store).map((bundle) => bundle.ownerUid);
+    expect(owners).toHaveLength(MAX_SET_ASIDE);
+    expect(owners[0]).toBe("uid-0");
+    expect(owners).not.toContain("uid-1");
+    expect(owners.at(-1)).toBe("uid-ava");
+  });
+
   it("makes no bundle when there is nothing to keep", () => {
     const store = memoryStorage({ [STUDENT_SEED_KEY]: "abcd1234", [OWNER_KEY]: "uid-ava" });
     expect(setAside(store, { ownerUid: "uid-ava" })).toBe(true);
@@ -300,6 +316,22 @@ describe("bundles", () => {
     expect(JSON.parse(store.getItem(PROGRESS_KEY) ?? "{}").exercises["unit-1/hello/one"].done).toBe(true);
     expect(store.getItem(SET_ASIDE_KEY)).toBeNull();
     expect(takeBundle(store, id, outline)).toBeNull();
+  });
+
+  it("lets the class copy's code win over a bundle's, and the bundle fill only what the class copy lacks", () => {
+    const monday = withExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "print('monday')" }));
+    const tuesday = withExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "print('tuesday')" }));
+    const twoDone = withExercise("unit-1/hello/two", (previous) => ({ ...previous, done: true }));
+    const store = memoryStorage({ [PROGRESS_KEY]: JSON.stringify(twoDone(monday(emptyProgress()))) });
+    setAside(store, { ownerUid: "uid-ben" });
+    const [{ id }] = readBundles(store);
+    const classCourse = withExercise("unit-1/hello/one", (previous) => ({ ...previous, done: true }))(
+      tuesday(emptyProgress()),
+    );
+    expect(takeBundle(store, id, outline, classCourse)?.courseChanged).toBe(true);
+    const course = JSON.parse(store.getItem(PROGRESS_KEY) ?? "{}");
+    expect(course.exercises["unit-1/hello/one"]).toMatchObject({ code: "print('tuesday')", done: true });
+    expect(course.exercises["unit-1/hello/two"].done).toBe(true);
   });
 
   it("keeps the bundle when its work doesn't fit", () => {
@@ -396,9 +428,10 @@ describe("campaignRowsAhead", () => {
       [saveKey(twoHalls.id)]: hallSave("h1"),
       [saveKey("leylines-awaken")]: "{broken",
     });
-    expect(campaignRowsAhead(store, [...outline, twoHalls], {
+    const behind = campaignRowsAhead(store, [...outline, twoHalls], {
       [twoHalls.id]: { lessonId: "hall", beatId: "h2", status: "in_progress" },
-    })).toEqual({});
+    });
+    expect(behind).toEqual({});
     store.setItem(saveKey(twoHalls.id), hallSave("h2", { code: { h2: "x = 1\n" } }));
     expect(campaignRowsAhead(store, [twoHalls], { [twoHalls.id]: { lessonId: "hall", beatId: "h2" } })).toEqual({});
   });

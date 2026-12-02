@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyExercise, emptyProgress } from "../course/progress";
-import { isEmptyCourseProgress, mergeCourseProgress, summarizeCourse } from "./merge";
+import { isEmptyCourseProgress, mergeCourseProgress, sameCourseProgress, summarizeCourse } from "./merge";
 
 describe("mergeCourseProgress", () => {
   it("keeps every pass from both copies and this browser's code", () => {
@@ -65,6 +65,18 @@ describe("mergeCourseProgress", () => {
     local.read["a/b"] = true;
     expect(mergeCourseProgress(local, "not progress").read).toEqual({ "a/b": true });
     expect(mergeCourseProgress(null, local).read).toEqual({ "a/b": true });
+  });
+});
+
+describe("sameCourseProgress", () => {
+  it("ignores the order things are listed in, but not what they are", () => {
+    const one = { ...emptyExercise(), done: true };
+    const left = { ...emptyProgress(), exercises: { "u/a/one": one, "u/a/two": emptyExercise() } };
+    const right = { ...emptyProgress(), exercises: { "u/a/two": emptyExercise(), "u/a/one": one } };
+    expect(JSON.stringify(left)).not.toBe(JSON.stringify(right));
+    expect(sameCourseProgress(left, right)).toBe(true);
+    expect(sameCourseProgress(left, { ...right, exercises: { ...right.exercises, "u/a/two": one } })).toBe(false);
+    expect(sameCourseProgress(left, { ...left, read: { "u/a": true } })).toBe(false);
   });
 });
 

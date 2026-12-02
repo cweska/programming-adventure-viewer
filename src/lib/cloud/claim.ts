@@ -24,6 +24,7 @@ import {
   type PlayPosition,
 } from "../lesson/position";
 import { parseSave, saveKey, type PlaySave } from "../lesson/save-format";
+import { mergeCourseProgress } from "./merge";
 import { clearStudentStorage, isStudentKey } from "./owner";
 import { mergeIntoBrowser, workFromKeys, type MergeResult } from "./transfer";
 
@@ -235,11 +236,12 @@ function bundleId(now: Date): string {
 
 /**
  * Moves the student keys into a new bundle (the oldest bundle goes when there are too many), then clears them.
+ * `keepFor` is the student signing in: their own bundle never goes to make room, because they get it back next.
  * False when the bundle couldn't be saved (storage full or blocked, or the page is reloading): then nothing moved.
  */
 export function setAside(
   store: Pick<Storage, "length" | "key" | "getItem" | "setItem" | "removeItem">,
-  options: { ownerUid?: string; declinedBy?: string[]; now?: Date } = {},
+  options: { ownerUid?: string; declinedBy?: string[]; keepFor?: string; now?: Date } = {},
 ): boolean {
   if (browserStorageFrozen()) return false;
   const keys: Record<string, string> = {};
@@ -263,7 +265,11 @@ export function setAside(
       keys,
     };
     if (options.ownerUid) bundle.ownerUid = options.ownerUid;
-    const bundles = [...readBundles(store), bundle].slice(-MAX_SET_ASIDE);
+    const bundles = [...readBundles(store), bundle];
+    while (bundles.length > MAX_SET_ASIDE) {
+      const oldest = bundles.findIndex((item) => !(options.keepFor && item.ownerUid === options.keepFor));
+      bundles.splice(Math.max(0, oldest), 1);
+    }
     if (!writeBundles(store, bundles)) return false;
   }
   try {
@@ -277,15 +283,22 @@ export function setAside(
 /**
  * Adds a bundle's work to this browser (the same merge as a progress file), then removes the bundle. Returns what
  * changed, or null when the bundle is gone or the work couldn't be written (then the bundle stays).
+ *
+ * `classCourse` is the student's class copy of Intro to Python. It is newer than work left on a computer, so its
+ * code and choices win over the bundle's: the bundle only adds what the class copy is missing. (This browser's own
+ * code still wins over both, as in every merge: it is what is on the student's screen.)
  */
 export function takeBundle(
   store: Pick<Storage, "getItem" | "setItem" | "removeItem">,
   id: string,
   outline: readonly CampaignModuleOutline[],
+  classCourse: CourseProgress | null = null,
 ): MergeResult | null {
   const bundle = readBundles(store).find((item) => item.id === id);
   if (!bundle) return null;
-  const result = mergeIntoBrowser(store, workFromKeys(bundle.keys), outline);
+  const work = workFromKeys(bundle.keys);
+  if (classCourse) work.course = mergeCourseProgress(classCourse, work.course);
+  const result = mergeIntoBrowser(store, work, outline);
   if (result) removeBundle(store, id);
   return result;
 }

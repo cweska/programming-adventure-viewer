@@ -121,6 +121,22 @@ export function mergeCourseProgress(localValue: unknown, remoteValue: unknown): 
   return normalizeProgress(merged);
 }
 
+/**
+ * True when two copies of the progress hold the same things. A merge can list exercises in a different order than
+ * either copy did, and that alone is no change worth saving or reloading for.
+ */
+export function sameCourseProgress(left: CourseProgress, right: CourseProgress): boolean {
+  return orderedText(left) === orderedText(right);
+}
+
+function orderedText(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : item,
+  );
+}
+
 /** True when the progress holds nothing a student did (a fresh browser). */
 export function isEmptyCourseProgress(progress: CourseProgress): boolean {
   return (

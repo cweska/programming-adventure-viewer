@@ -11,7 +11,7 @@ import type { CourseProgress } from "../course/contracts";
 import { PROGRESS_KEY, emptyProgress, normalizeProgress, parseProgress } from "../course/progress";
 import { isAhead, outlineLessons, positionFromSave, saveHasWork, type CampaignModuleOutline } from "../lesson/position";
 import { PASSED_PREFIX, PROMPTS_PREFIX, SAVE_PREFIX, parseSave, saveKey, type PlaySave } from "../lesson/save-format";
-import { mergeCourseProgress } from "./merge";
+import { mergeCourseProgress, sameCourseProgress } from "./merge";
 
 export const PROGRESS_FILE_KIND = "emberkeep-progress";
 /** Far bigger than any real progress file. Anything larger is not one. */
@@ -205,7 +205,7 @@ function planMerge(
   const writes: [string, string][] = [];
   const local = parseProgress(store.getItem(PROGRESS_KEY));
   const course = mergeCourseProgress(local, work.course);
-  const courseChanged = JSON.stringify(course) !== JSON.stringify(local);
+  const courseChanged = !sameCourseProgress(course, local);
   if (courseChanged) writes.push([PROGRESS_KEY, JSON.stringify(course)]);
 
   const modules: string[] = [];
