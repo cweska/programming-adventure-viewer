@@ -3,7 +3,24 @@
 import Link from "next/link";
 import { useState } from "react";
 import { cloudEnabled, SCHOOL_DOMAIN } from "../../lib/cloud/config";
-import { joinWithCode, signInGoogle, signOut, useCloud } from "../../lib/cloud/session";
+import { joinWithCode, signInGoogle, signOut, useCloud, type CloudState } from "../../lib/cloud/session";
+
+/** What the student sees about their class saves. */
+function syncText(sync: CloudState["sync"], savedAt: number | undefined): string {
+  switch (sync) {
+    case "saving":
+      return "Saving…";
+    case "failed":
+      return "Not saved to your class yet. It will try again.";
+    case "saved": {
+      if (savedAt === undefined) return "Your work saves to your class every 40 seconds.";
+      const time = new Date(savedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      return `Saved to your class at ${time}.`;
+    }
+    default:
+      return "Your work saves to your class every 40 seconds.";
+  }
+}
 
 /** The sign-in strip under the site header. Renders nothing on a site built without Firebase settings. */
 export function AccountBar() {
@@ -11,6 +28,9 @@ export function AccountBar() {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  /** Sign out found work the class doesn't have yet: offer "Sign out anyway". */
+  const [unsaved, setUnsaved] = useState(false);
 
   if (!cloudEnabled || cloud.status === "off") return null;
 
@@ -20,6 +40,18 @@ export function AccountBar() {
     const message = await action();
     setBusy(false);
     setError(message);
+  }
+
+  async function leave(anyway: boolean) {
+    setBusy(true);
+    setLeaving(true);
+    setError("");
+    setUnsaved(false);
+    const result = await signOut(anyway);
+    setBusy(false);
+    setLeaving(false);
+    setError(result.message);
+    setUnsaved(result.unsaved);
   }
 
   if (cloud.status === "loading") {
@@ -49,14 +81,7 @@ export function AccountBar() {
   }
 
   const identity = cloud.identity;
-  const saving =
-    cloud.sync === "saving"
-      ? "Saving…"
-      : cloud.sync === "failed"
-        ? "Not saved to your class yet. It will try again."
-        : cloud.sync === "saved"
-          ? "Saved to your class."
-          : "";
+  const saving = identity?.student ? syncText(cloud.sync, cloud.savedAt) : "";
 
   return (
     <section className="account-bar" aria-label="Class account" data-testid="account-bar">
@@ -71,8 +96,14 @@ export function AccountBar() {
           </span>
         ) : null}
         {identity?.teacher ? <Link href="/teacher">Teacher view</Link> : null}
-        <button type="button" className="account-quiet" onClick={() => void signOut()} data-testid="signout">
-          Sign out
+        <button
+          type="button"
+          className="account-quiet"
+          disabled={busy}
+          onClick={() => void leave(false)}
+          data-testid="signout"
+        >
+          {leaving ? "Signing out…" : "Sign out"}
         </button>
       </p>
       {identity?.student && !cloud.placement.classroomId ? (
@@ -88,13 +119,27 @@ export function AccountBar() {
             <input aria-label="Class join code" value={code} onChange={(event) => setCode(event.target.value)} />
           </label>
           <button type="submit" disabled={busy}>
-            {busy ? "Joining…" : "Join class"}
+            {busy && !leaving ? "Joining…" : "Join class"}
           </button>
         </form>
       ) : null}
       {error || cloud.notice ? (
         <p className="join-error" role="alert">
           {error || cloud.notice}
+          {unsaved && error ? (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="account-quiet"
+                disabled={busy}
+                onClick={() => void leave(true)}
+                data-testid="signout-anyway"
+              >
+                Sign out anyway
+              </button>
+            </>
+          ) : null}
         </p>
       ) : null}
       {identity && !identity.student && !identity.teacher && SCHOOL_DOMAIN ? (

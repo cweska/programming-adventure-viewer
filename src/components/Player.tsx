@@ -53,7 +53,7 @@ import { pythonAdapter, PythonTimeoutError, whenPythonReady } from "../lib/langu
 import type { Explanation, LiveSession, RunResult } from "../lib/languages/types";
 import { isStaticExport } from "../lib/site";
 import { cloudEnabled } from "../lib/cloud/config";
-import { saveCampaign, savedCampaign, useCloud } from "../lib/cloud/session";
+import { flushCloudSaves, queueCampaign, savedCampaign, useCloud } from "../lib/cloud/session";
 import { conversationEvents, gameEvents, stageMoves, type StageEvent, type TheaterState } from "../lib/stage/bridge";
 import { ConsolePanel } from "./ConsolePanel";
 import { ConversationScene, type ConversationScript } from "./ConversationScene";
@@ -632,14 +632,19 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     frontierRef.current = Math.max(frontierRef.current, args.index);
     const currentStudent = studentRef.current;
     if (!currentStudent) return;
+    // A finished lesson stays finished: running its last part again must not tell the class it's back in progress.
+    const status =
+      args.status === "completed" || (completedRef.current && args.lessonId === lessonIdRef.current)
+        ? "completed"
+        : "in_progress";
     const signature = codeSignature(currentStudent.id, args.lessonId, args.beatId, args.latestCode);
-    let cloudSaved = true;
     const committed = await commitProgress(previewRef.current, async () => {
       if (cloudEnabled) {
-        cloudSaved = await saveCampaign(moduleRef.current.id, {
+        // Queued, not sent: the class gets it with the next save, so Continue and Run never wait on the internet.
+        queueCampaign(moduleRef.current.id, {
           lessonId: args.lessonId,
           beatId: args.beatId,
-          status: args.status,
+          status,
           latestCode: args.latestCode,
         });
         return;
@@ -650,7 +655,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
           moduleId: moduleRef.current.id,
           lessonId: args.lessonId,
           beatId: args.beatId,
-          status: args.status,
+          status,
           latestCode: args.latestCode,
         });
         return;
@@ -663,13 +668,13 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
           moduleId: moduleRef.current.id,
           lessonId: args.lessonId,
           beatId: args.beatId,
-          status: args.status,
+          status,
           latestCode: args.latestCode,
           preview: previewRef.current,
         }),
       });
     });
-    if (committed && cloudSaved) lastCodeSyncRef.current = signature;
+    if (committed) lastCodeSyncRef.current = signature;
   }
 
   function flushSave() {
@@ -692,9 +697,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
       const known = savedCampaign(moduleId);
       // Keep a finished lesson finished: this only updates the code the teacher sees.
       const status = known?.lessonId === lessonId && known.status === "completed" ? "completed" : "in_progress";
-      void saveCampaign(moduleId, { lessonId, beatId, status, latestCode }).then((saved) => {
-        if (!saved && lastCodeSyncRef.current === pending.signature) lastCodeSyncRef.current = "";
-      });
+      queueCampaign(moduleId, { lessonId, beatId, status, latestCode });
       return;
     }
     fetch("/api/progress/code", {
@@ -746,6 +749,8 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     function flushAll() {
       flushSave();
       flushCode();
+      // Send the class save now too, with the code just queued in it.
+      if (cloudEnabled) void flushCloudSaves();
     }
     function onVisibility() {
       if (document.visibilityState === "hidden") flushAll();

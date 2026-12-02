@@ -192,7 +192,15 @@ function identityFields(identity: Identity, placement: Placement) {
   };
 }
 
-async function writeOwn(identity: Identity, placement: Placement, patch: Partial<ProgressDoc>): Promise<void> {
+/**
+ * The one way a student writes their own document. Nested maps (like `campaign`) merge, so a patch with one
+ * module's row leaves the other modules alone.
+ */
+export async function saveOwnProgress(
+  identity: Identity,
+  placement: Placement,
+  patch: Partial<ProgressDoc>,
+): Promise<void> {
   const sdk = await firebaseSdk();
   await sdk.storeLib.setDoc(
     sdk.storeLib.doc(sdk.db, "progress", identity.uid),
@@ -201,8 +209,27 @@ async function writeOwn(identity: Identity, placement: Placement, patch: Partial
   );
 }
 
-/** Look up a class by its join code and put the student in it. */
-export async function joinClassroom(identity: Identity, codeValue: string, current: Placement): Promise<Placement> {
+/** The course fields of a student's document, for a write. */
+export function courseFields(
+  progress: CourseProgress,
+): Pick<ProgressDoc, "course" | "courseSummary" | "courseUpdatedAt"> {
+  return {
+    course: JSON.stringify(progress),
+    courseSummary: summarizeCourse(progress),
+    courseUpdatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Look up a class by its join code and put the student in it. `patch` rides along in the same write (the course,
+ * when the class copy is behind). `wrote` is false when the student was already in that class, so nothing was sent.
+ */
+export async function joinClassroom(
+  identity: Identity,
+  codeValue: string,
+  current: Placement,
+  patch: Partial<ProgressDoc> = {},
+): Promise<{ placement: Placement; wrote: boolean }> {
   const code = normalizeJoinCode(codeValue);
   if (!isValidJoinCode(code)) throw new Error("A join code is 4 to 20 letters and numbers. Check it and try again.");
   const sdk = await firebaseSdk();
@@ -210,29 +237,11 @@ export async function joinClassroom(identity: Identity, codeValue: string, curre
   if (!snap.exists()) throw new Error("That join code does not match a class. Check it with your teacher.");
   const data = snap.data() as { classroomId: string; name: string };
   const placement = { classroomId: data.classroomId, classroomName: data.name, joinCode: code };
-  if (placement.classroomId !== current.classroomId || placement.joinCode !== current.joinCode) {
-    await writeOwn(identity, placement, {});
+  if (placement.classroomId === current.classroomId && placement.joinCode === current.joinCode) {
+    return { placement, wrote: false };
   }
-  return placement;
-}
-
-export async function saveCourseProgress(identity: Identity, placement: Placement, progress: CourseProgress): Promise<void> {
-  await writeOwn(identity, placement, {
-    course: JSON.stringify(progress),
-    courseSummary: summarizeCourse(progress),
-    courseUpdatedAt: new Date().toISOString(),
-  });
-}
-
-export async function saveCampaignProgress(
-  identity: Identity,
-  placement: Placement,
-  moduleId: string,
-  row: Omit<CampaignRow, "updatedAt">,
-): Promise<void> {
-  await writeOwn(identity, placement, {
-    campaign: { [moduleId]: { ...row, updatedAt: new Date().toISOString() } },
-  });
+  await saveOwnProgress(identity, placement, patch);
+  return { placement, wrote: true };
 }
 
 /* ------------------------------------------------------------------------------------------------ */
