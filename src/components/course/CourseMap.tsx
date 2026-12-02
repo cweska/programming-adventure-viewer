@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useCourseMarks } from "../../lib/course/marks";
 import { coursePreset, unitProgress, useCourseProgress, type ProgressUnit, type UnitProgress } from "../../lib/course/progress";
 import type { GlossaryEntry } from "../../lib/course/schema";
 import { ProgressBar } from "./CourseBits";
@@ -35,6 +36,11 @@ export function usePreviewFlag(): boolean {
 
 export function unitStatusText(progress: UnitProgress): string {
   if (progress.testedOut) return "Tested out";
+  if (progress.complete && progress.marked > 0) {
+    return progress.marked >= progress.total
+      ? "Marked complete by your teacher"
+      : `Complete · ${progress.marked} marked by your teacher`;
+  }
   if (progress.complete) return "Complete";
   if (!progress.started) return "Not started";
   return `${progress.done} of ${progress.total} done`;
@@ -49,9 +55,10 @@ function unitAction(progress: UnitProgress): string {
 /** The course map: Mar'tu's welcome, then every unit in order with its progress. */
 export function CourseMap({ title, intro, units, glossary }: CourseMapProps) {
   const progress = useCourseProgress();
+  const marks = useCourseMarks();
   const preview = usePreviewFlag();
   const visible = units.filter((unit) => preview || unit.published);
-  const stats = visible.map((unit) => ({ unit, progress: unitProgress(unit, progress) }));
+  const stats = visible.map((unit) => ({ unit, progress: unitProgress(unit, progress, marks) }));
   const nextUp = stats.find((entry) => !entry.progress.complete)?.unit.id;
   // "Yes, I have typed code before" is offered the first unit's Quick Check (curriculum §2.3).
   const firstUnit = visible[0];

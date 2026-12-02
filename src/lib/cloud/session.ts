@@ -10,6 +10,8 @@
  *   every 40 seconds, and at once when the tab is hidden or closed, or the student signs out.
  * - Signing out first sends whatever this browser holds that the class may lack (other tabs' work too). Once all of
  *   it got through, this browser is cleared, so the next student on a shared computer starts fresh.
+ * - While the sync runs, the student also sees their teacher's marks (adjustments/{uid}, live). Marks are only shown:
+ *   they never go into this browser's progress or the class copy, so the teacher's Undo always takes them away.
  *
  * Reading saves needs their format checks (zod), and so does the progress file. Those load only once they are
  * needed (claim.ts, transfer.ts), so pages don't carry them.
@@ -17,6 +19,14 @@
 import { useSyncExternalStore } from "react";
 import { browserStorageFrozen, freezeBrowserStorage } from "../browser-freeze";
 import type { CourseProgress } from "../course/contracts";
+import {
+  clearCourseMarks,
+  NO_MARKS,
+  normalizeCampaignMarks,
+  normalizeMarks,
+  setCourseMarks,
+  type CampaignMarks,
+} from "../course/marks";
 import {
   flushCourseProgress,
   getCourseProgress,
@@ -35,6 +45,7 @@ import {
   signInMessage,
   signInWithSchoolGoogle,
   signOutOfClass,
+  watchAdjustments,
   watchSignIn,
   type CampaignRow,
   type Identity,
@@ -97,12 +108,18 @@ export type CloudState = {
   notice: string;
   /** While status is "claim": what to ask. */
   claim: ClaimQuestion | null;
+  /**
+   * The teacher's campaign marks for the signed-in student (their course marks are in course/marks.ts). Empty until
+   * the sync runs, for accounts that aren't students, and when the marks can't be read.
+   */
+  marks: { campaign: CampaignMarks };
 };
 
 /** What the layout sends every page: the campaign's modules and Intro to Python's units, in outline. */
 export type Outlines = { campaign: readonly CampaignModuleOutline[]; units: readonly UnitName[] };
 
 const NO_PLACEMENT: Placement = { classroomId: "", classroomName: "", joinCode: "" };
+const NO_SESSION_MARKS: CloudState["marks"] = { campaign: NO_MARKS };
 /** How long Sign out waits for the last save before it asks the student what to do. */
 export const SIGN_OUT_WAIT_MS = 8000;
 /** A save with no answer for this long shows as not saved yet. Offline, it waits for the internet without failing. */
@@ -132,6 +149,7 @@ let state: CloudState = {
   sync: "idle",
   notice: "",
   claim: null,
+  marks: NO_SESSION_MARKS,
 };
 const listeners = new Set<() => void>();
 let started = false;
@@ -162,6 +180,8 @@ let claimContext: SignInContext | null = null;
 let pendingImport: { id: string; record: ImportRecord; drop: string[]; refused?: boolean } | null = null;
 /** A notice carried over a reload (see NOTICE_KEY), shown once. */
 let carriedNotice = "";
+/** The live watch on the signed-in student's marks (watchMarks). */
+let marksWatch: { uid: string; stop: () => void } | null = null;
 
 let outlines: Outlines | null = null;
 let outlinesArrived: (value: Outlines) => void = () => undefined;
@@ -390,6 +410,57 @@ function startQueue(identity: Identity): SaveQueue {
 }
 
 /**
+ * Shows the teacher's marks for this student and keeps them up to date (one read now, one per change). They are only
+ * shown: nothing here writes them anywhere. Marks that can't be read (rules without marks yet, no internet) mean the
+ * student just sees their own work.
+ */
+function watchMarks(identity: Identity) {
+  if (!identity.student || marksWatch?.uid === identity.uid) return;
+  stopMarks();
+  let live = true;
+  let unsubscribe: (() => void) | null = null;
+  const watch = {
+    uid: identity.uid,
+    stop: () => {
+      live = false;
+      unsubscribe?.();
+    },
+  };
+  marksWatch = watch;
+  // After an error no more changes come, so the next sign-in sync may try again.
+  const noMarks = () => {
+    if (!live) return;
+    if (marksWatch === watch) marksWatch = null;
+    clearCourseMarks();
+    if (state.marks !== NO_SESSION_MARKS) set({ marks: NO_SESSION_MARKS });
+  };
+  watchAdjustments(
+    identity.uid,
+    (doc) => {
+      if (!live) return;
+      setCourseMarks(normalizeMarks(doc?.course));
+      const campaign = normalizeCampaignMarks(doc?.campaign);
+      set({ marks: campaign === NO_MARKS ? NO_SESSION_MARKS : { campaign } });
+    },
+    noMarks,
+  ).then(
+    (stop) => {
+      if (live) unsubscribe = stop;
+      else stop();
+    },
+    noMarks,
+  );
+}
+
+/** Stops showing marks: signed out, someone else signed in, or it isn't settled yet whose work this browser holds. */
+function stopMarks() {
+  marksWatch?.stop();
+  marksWatch = null;
+  clearCourseMarks();
+  if (state.marks !== NO_SESSION_MARKS) set({ marks: NO_SESSION_MARKS });
+}
+
+/**
  * Starts the student's sync once it is settled whose work this browser holds. Everything the class is missing goes
  * in ONE write right away: the merged course, each campaign module this browser got further in (even ones the
  * student doesn't open today), and, when work came in from outside the account, a record of it. That record is made
@@ -455,6 +526,7 @@ async function beginSync(context: SignInContext, fromThisComputer = false): Prom
     notice: takeCarriedNotice(),
     claim: null,
   });
+  watchMarks(identity);
   // With nothing else behind, the record goes alone (the course is left out when the class has it).
   if (courseBehind || toRecord) saves.queueCourse();
   for (const [moduleId, row] of Object.entries(rows)) saves.queueCampaign(moduleId, row);
@@ -513,6 +585,7 @@ function takeOwnBundle(claim: ClaimLib, store: Storage, context: SignInContext, 
 function cantClear(identity: Identity) {
   // This page still holds the last student's work. Nothing of it may be saved here again, before or after.
   freezeBrowserStorage();
+  stopMarks();
   set({
     status: "signed-in",
     identity,
@@ -555,6 +628,8 @@ async function switchStudent(run: number, store: Storage, previous: string, iden
 
 function ask(context: SignInContext, claim: ClaimQuestion) {
   claimContext = context;
+  // Marks belong on this student's own work. Until they say whose work this browser holds, none are shown.
+  stopMarks();
   set({
     status: "claim",
     identity: context.identity,
@@ -630,6 +705,7 @@ async function onIdentity(identity: Identity | null) {
     console.error("The class sign-in couldn't finish.", error);
     if (run !== identityRun) return;
     stopSync?.();
+    stopMarks();
     set({
       status: identity ? "signed-in" : "signed-out",
       identity,
@@ -646,6 +722,7 @@ async function onIdentity(identity: Identity | null) {
 async function identityChanged(run: number, identity: Identity | null) {
   if (!identity) {
     stopSync?.();
+    stopMarks();
     set({
       status: "signed-out",
       identity: null,
@@ -659,7 +736,9 @@ async function identityChanged(run: number, identity: Identity | null) {
     return;
   }
   if (!identity.student) {
+    // A teacher who isn't a student has no marks of their own.
     stopSync?.();
+    stopMarks();
     set({
       status: "signed-in",
       identity,
@@ -674,8 +753,12 @@ async function identityChanged(run: number, identity: Identity | null) {
     });
     return;
   }
-  // Saves still waiting for someone else can't go out under this account (the rules would refuse them).
-  if (state.identity?.uid !== identity.uid) stopSync?.();
+  // Saves still waiting for someone else can't go out under this account (the rules would refuse them). Their marks
+  // aren't this student's either.
+  if (state.identity?.uid !== identity.uid) {
+    stopSync?.();
+    stopMarks();
+  }
   if (browserStorageFrozen()) return;
   const store = storage();
   const owner = store ? readOwner(store) : null;
@@ -919,6 +1002,7 @@ export async function signOut(anyway = false): Promise<{ message: string; unsave
   } catch {
     return { message: "Sign-out didn't work. Try again.", unsaved: false };
   }
+  stopMarks();
   if (saved && identity?.student) clearThisComputer(identity.uid);
   return { message: "", unsaved: false };
 }

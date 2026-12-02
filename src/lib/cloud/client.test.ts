@@ -1,9 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { onSchoolDomain, saveOwnProgress, signInMessage, type Identity } from "./client";
+import {
+  fromStoredKey,
+  onSchoolDomain,
+  saveOwnProgress,
+  signInMessage,
+  toStoredKey,
+  watchAdjustments,
+  type AdjustmentsDoc,
+  type Identity,
+} from "./client";
 import { SCHOOL_DOMAIN } from "./config";
 
 /** The Firestore calls a save makes. `deleteField()` stands in as a marker the test can find. */
-const store = vi.hoisted(() => ({ setDoc: vi.fn(async (..._args: unknown[]) => undefined) }));
+const store = vi.hoisted(() => ({
+  setDoc: vi.fn(async (..._args: unknown[]) => undefined),
+  /** The listener and error handler of the last onSnapshot, so a test can send it a document. */
+  snapshot: null as null | { path: string; next: (snap: unknown) => void; error: (error: unknown) => void },
+  unsubscribe: vi.fn(),
+}));
 const DELETE = "(delete this field)";
 
 vi.mock("./config", async (importOriginal) => ({
@@ -21,6 +35,10 @@ vi.mock("firebase/firestore", () => ({
   doc: (_db: unknown, ...path: string[]) => path.join("/"),
   setDoc: store.setDoc,
   deleteField: () => DELETE,
+  onSnapshot: (path: string, next: (snap: unknown) => void, error: (error: unknown) => void) => {
+    store.snapshot = { path, next, error };
+    return store.unsubscribe;
+  },
 }));
 
 describe("onSchoolDomain", () => {
@@ -78,5 +96,40 @@ describe("saveOwnProgress", () => {
     const [[, fields]] = store.setDoc.mock.calls;
     expect(fields).not.toHaveProperty("imports");
     expect(fields).toMatchObject({ classroomId: "c", course: "{}" });
+  });
+});
+
+describe("teacher marks", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    store.snapshot = null;
+  });
+
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org" };
+
+  it("stores a mark's key as it is, '/' and all (the rules tests show Firestore takes it)", () => {
+    const keys = ["hello-world", "hello-world/first-words", "hello-world/first-words/say-hello", "emberkeep/lesson"];
+    for (const key of keys) {
+      expect(toStoredKey(key)).toBe(key);
+      expect(fromStoredKey(toStoredKey(key))).toBe(key);
+    }
+  });
+
+  it("listens to the student's own marks, and hears none while there is no document", async () => {
+    vi.stubGlobal("window", {});
+    const heard: (AdjustmentsDoc | null)[] = [];
+    const errors: unknown[] = [];
+    const stop = await watchAdjustments("uid-ben", (doc) => heard.push(doc), (error) => errors.push(error));
+    expect(store.snapshot?.path).toBe("adjustments/uid-ben");
+    store.snapshot?.next({ exists: () => false, data: () => undefined });
+    const data = { uid: "uid-ben", course: { "hello-world/first-words": mark }, updatedAt: mark.at, updatedBy: mark.by };
+    store.snapshot?.next({ exists: () => true, data: () => data });
+    expect(heard[0]).toBeNull();
+    expect(heard[1]?.course).toEqual({ "hello-world/first-words": mark });
+    expect(heard[1]?.campaign).toBeUndefined();
+    store.snapshot?.error({ code: "permission-denied" });
+    expect(errors).toEqual([{ code: "permission-denied" }]);
+    stop();
+    expect(store.unsubscribe).toHaveBeenCalledTimes(1);
   });
 });

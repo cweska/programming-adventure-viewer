@@ -1560,6 +1560,22 @@
   border-color: #8a7240;
 }
 
+/* The teacher marked it complete: said quietly, with the way on. Not green: the student hasn't passed it. */
+.ex-marked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  background: var(--course-violet-bg, #221b30);
+  border: 1px solid var(--course-violet, #b9a2ff);
+}
+
+.ex-marked p {
+  margin: 0;
+}
+
 .ex-takeaway {
   margin: 0;
 }

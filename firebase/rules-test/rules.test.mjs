@@ -6,7 +6,18 @@
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, getDocs, collection, query, where, setDoc, deleteDoc, deleteField } from "firebase/firestore";
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  setDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
 
 let env;
 
@@ -186,5 +197,104 @@ describe("the teacher", () => {
     const db = env.authenticatedContext("x", { email: teacher.email, email_verified: false }).firestore();
     await assertFails(getDocs(collection(db, "progress")));
     await assertFails(setDoc(doc(db, "joinCodes", "EMBER9"), { classroomId: "c1", name: "x" }));
+  });
+});
+
+describe("teacher marks (adjustments)", () => {
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: teacher.email, byName: "Mr. Weska" };
+  // A mark's key is a course path ("unit/item/exercise") or a campaign path ("module/lesson"), "/" and all.
+  const marks = (patch = {}) => ({
+    uid: "ava",
+    updatedAt: "2026-12-02T10:41:00.000Z",
+    updatedBy: teacher.email,
+    ...patch,
+  });
+
+  it("a student reads their own marks, before there are any and after, but no one else's", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    await assertSucceeds(getDoc(doc(db, "adjustments", "ava")));
+    await env.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, "adjustments", "ava"), marks({ course: { "hello-world/first-words": mark } }));
+      await setDoc(doc(db, "adjustments", "other"), marks({ uid: "other", course: {} }));
+    });
+    const own = await assertSucceeds(getDoc(doc(db, "adjustments", "ava")));
+    if (!own.data()?.course?.["hello-world/first-words"]) {
+      throw new Error(`The mark didn't read back: ${JSON.stringify(own.data())}`);
+    }
+    await assertFails(getDoc(doc(db, "adjustments", "other")));
+    await assertFails(getDoc(doc(db, "adjustments", "nobody-yet")));
+    await assertFails(getDocs(collection(db, "adjustments")));
+    const nobody = env.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(nobody, "adjustments", "ava")));
+  });
+
+  it("a student never writes or removes marks, not even their own", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    await assertFails(setDoc(doc(db, "adjustments", "ava"), marks({ updatedBy: ava.email, course: { "u/i": mark } })));
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "adjustments", "ava"), marks({ course: { "u/i": mark } }));
+    });
+    const undo = { ...marks({ updatedBy: ava.email }), course: { "u/i": deleteField() } };
+    await assertFails(setDoc(doc(db, "adjustments", "ava"), undo, { merge: true }));
+    await assertFails(deleteDoc(doc(db, "adjustments", "ava")));
+  });
+
+  it("a teacher marks work with a '/' in the key, and undoes it with deleteField", async () => {
+    const db = env.authenticatedContext("t", teacher).firestore();
+    const ref = doc(db, "adjustments", "ava");
+    const task = "hello-world/first-words/say-hello";
+    await assertSucceeds(setDoc(ref, marks({ course: { [task]: mark } }), { merge: true }));
+    const more = marks({ course: { "hello-world": mark }, campaign: { "emberkeep/first-words": mark } });
+    await assertSucceeds(setDoc(ref, more, { merge: true }));
+    let saved = (await getDoc(ref)).data();
+    const keys = (map) => Object.keys(map ?? {}).sort().join();
+    if (keys(saved?.course) !== `hello-world,${task}` || keys(saved?.campaign) !== "emberkeep/first-words") {
+      throw new Error(`The marks didn't merge under their own keys: ${JSON.stringify(saved)}`);
+    }
+    await assertSucceeds(setDoc(ref, marks({ course: { [task]: deleteField() } }), { merge: true }));
+    saved = (await getDoc(ref)).data();
+    if (keys(saved?.course) !== "hello-world") {
+      throw new Error(`Undo should remove only that mark: ${JSON.stringify(saved)}`);
+    }
+    await assertSucceeds(getDocs(collection(db, "adjustments")));
+    await assertSucceeds(deleteDoc(ref));
+  });
+
+  it("refuses a teacher's marks with the wrong student, an extra field, someone else's name, or too many", async () => {
+    const db = env.authenticatedContext("t", teacher).firestore();
+    const ref = doc(db, "adjustments", "ava");
+    await assertFails(setDoc(ref, marks({ uid: "other", course: { "u/i": mark } })));
+    await assertFails(setDoc(ref, marks({ course: { "u/i": mark }, grade: "A" })));
+    await assertFails(setDoc(ref, marks({ updatedBy: school("someone.else"), course: { "u/i": mark } })));
+    await assertFails(setDoc(ref, marks({ updatedAt: 5 })));
+    await assertFails(setDoc(ref, marks({ course: "u/i" })));
+    const many = (count) => Object.fromEntries(Array.from({ length: count }, (_, n) => [`unit-${n}`, mark]));
+    await assertSucceeds(setDoc(ref, marks({ course: many(1000), campaign: many(300) })));
+    await assertFails(setDoc(ref, marks({ course: many(1001) })));
+    await assertFails(setDoc(ref, marks({ campaign: many(301) })));
+  });
+
+  it("an unverified address that looks like the teacher's can't mark or read marks", async () => {
+    const db = env.authenticatedContext("x", { email: teacher.email, email_verified: false }).firestore();
+    await assertFails(setDoc(doc(db, "adjustments", "ava"), marks({ course: { "u/i": mark } })));
+    await assertFails(getDocs(collection(db, "adjustments")));
+    await assertFails(getDoc(doc(db, "adjustments", "ava")));
+  });
+
+  // Bulk marking writes many students' marks in one batch. Every write checks the teacher list (one document read
+  // each), and Firestore allows 20 such reads per batch. Of 40, 20 and 10, the emulator takes the largest, 40: it
+  // reads the teacher list once for the whole batch. Production may not, so bulk marking (client.ts setMarks) sends
+  // 20 students per batch: half of what passed here, and inside the 20 reads even if each write reads the list again.
+  it("a teacher marks 40 students in one batch", async () => {
+    const db = env.authenticatedContext("t", teacher).firestore();
+    const batch = writeBatch(db);
+    for (let n = 0; n < 40; n += 1) {
+      const ref = doc(db, "adjustments", `s${n}`);
+      batch.set(ref, marks({ uid: `s${n}`, course: { "hello-world/first-words": mark } }), { merge: true });
+    }
+    await assertSucceeds(batch.commit());
+    const all = await getDocs(collection(db, "adjustments"));
+    if (all.size !== 40) throw new Error(`Expected 40 marked students, found ${all.size}`);
   });
 });

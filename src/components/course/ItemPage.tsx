@@ -1,6 +1,8 @@
 "use client";
 
 import type { ItemPageProps } from "../../lib/course/contracts";
+import { itemMark, useCourseMarks } from "../../lib/course/marks";
+import { itemStatus, unitReadiness, useCourseProgress } from "../../lib/course/progress";
 import { ArticleView } from "./ArticleView";
 import { CheatsheetView } from "./CheatsheetView";
 import { Breadcrumbs, unitLabel } from "./CourseBits";
@@ -28,6 +30,24 @@ function ItemBody(props: ItemPageProps) {
   }
 }
 
+/**
+ * The teacher marked this item complete (or its whole unit), and the student hasn't done it themselves. The players
+ * below keep showing the student's own work (best score, "Mark as read"): this one note says it counts.
+ */
+function TeacherMarkNote({ unit, item }: Pick<ItemPageProps, "unit" | "item">) {
+  const progress = useCourseProgress();
+  const marks = useCourseMarks();
+  if (!itemMark(marks, unit.id, item)) return null;
+  // The full item knows a lesson's exercises; a readiness unit's status also needs the unit's other items.
+  const earned = itemStatus(unit.id, item, progress, unitReadiness(unit.items) ? unit.items : undefined);
+  if (earned === "done" || earned === "tested-out") return null;
+  return (
+    <p className="teacher-mark-note" data-testid="teacher-mark-note" role="note">
+      Marked complete by your teacher. You can still do it for practice.
+    </p>
+  );
+}
+
 /** One course item: breadcrumbs and help options, then the player for its kind. */
 export function ItemPage(props: ItemPageProps) {
   const { unit, item } = props;
@@ -43,6 +63,7 @@ export function ItemPage(props: ItemPageProps) {
         />
         <CourseSettings />
       </div>
+      <TeacherMarkNote unit={unit} item={item} />
       <ItemBody {...props} />
     </main>
   );

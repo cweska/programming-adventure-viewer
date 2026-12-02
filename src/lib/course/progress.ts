@@ -9,6 +9,8 @@
  *  - useCourseProgress() reads the store with useSyncExternalStore. The server render (and the first
  *    client render while hydrating) sees empty progress, so pages never mismatch.
  *  - Everything is keyed by id, so editing content never breaks a save. Status is derived, never stored.
+ *  - A teacher's marks (marks.ts) are never stored here either. The status functions take them as a last, optional
+ *    argument, for what the student sees. Whatever saves (a tested-out unit, the Readiness date) leaves them out.
  */
 import { useSyncExternalStore } from "react";
 import { browserStorageFrozen } from "../browser-freeze";
@@ -20,6 +22,7 @@ import type {
   QuizProgress,
   ReadinessProgress,
 } from "./contracts";
+import { itemMark, markPath, NO_MARKS, type CourseMarks } from "./marks";
 import { readinessNextUp, readinessPlan, readinessStatus, type ReadinessPlan } from "./readiness";
 import type { Item } from "./schema";
 
@@ -744,20 +747,30 @@ function exercisesStatus(
   unitId: string,
   item: ProgressItem,
   progress: CourseProgress,
+  marks: CourseMarks = NO_MARKS,
 ): { done: boolean; started: boolean } {
   const exercises = item.exercises ?? [];
   const entries = exercises.map((exercise) => progress.exercises[`${unitId}/${item.id}/${exercise.id}`]);
+  // A teacher marks single tasks of lessons only. A Quick Check's tasks are an assessment.
+  const marked = exercises.map(
+    (exercise) => item.kind === "lesson" && marks[markPath(unitId, item.id, exercise.id)] !== undefined,
+  );
   return {
-    done: exercises.length > 0 && entries.every((entry) => entry?.done === true),
-    started: entries.some(exerciseStarted),
+    done: exercises.length > 0 && entries.every((entry, at) => entry?.done === true || marked[at]),
+    started: entries.some(exerciseStarted) || marked.some(Boolean),
   };
 }
 
-function rawStatus(unitId: string, item: ProgressItem, progress: CourseProgress): ItemStatus {
+function rawStatus(
+  unitId: string,
+  item: ProgressItem,
+  progress: CourseProgress,
+  marks: CourseMarks = NO_MARKS,
+): ItemStatus {
   const key = itemKey(unitId, item.id);
   switch (item.kind) {
     case "lesson": {
-      const { done, started } = exercisesStatus(unitId, item, progress);
+      const { done, started } = exercisesStatus(unitId, item, progress, marks);
       return done ? "done" : started ? "in-progress" : "not-started";
     }
     case "testout": {
@@ -789,11 +802,21 @@ function rawStatus(unitId: string, item: ProgressItem, progress: CourseProgress)
  * An item's status. A core item in a unit the student tested out of reads "tested-out" (unless they did it
  * anyway, then "done"). With the unit's items, a readiness unit (one that holds a required test-out) never reads
  * "tested-out", and its required form is done when every task passed, in that form or a twin (readiness.ts).
+ * With `marks`, an item the teacher marked (itemMark), or a lesson whose every task is done or marked, reads "done".
  */
-export function itemStatus(unitId: string, item: ProgressItem, progress: CourseProgress, unitItems?: readonly ProgressItem[]): ItemStatus {
+export function itemStatus(
+  unitId: string,
+  item: ProgressItem,
+  progress: CourseProgress,
+  unitItems?: readonly ProgressItem[],
+  marks: CourseMarks = NO_MARKS,
+): ItemStatus {
+  if (itemMark(marks, unitId, item)) return "done";
   const plan = unitItems ? readinessPlan(unitItems) : null;
-  if (plan && unitItems) return readinessStatus(unitId, unitItems, plan, item, progress, rawStatus(unitId, item, progress));
-  const status = rawStatus(unitId, item, progress);
+  if (plan && unitItems) {
+    return readinessStatus(unitId, unitItems, plan, item, progress, rawStatus(unitId, item, progress, marks));
+  }
+  const status = rawStatus(unitId, item, progress, marks);
   if (status !== "done" && progress.testedOut[unitId] && !item.optional && item.kind !== "testout") return "tested-out";
   return status;
 }
@@ -841,14 +864,31 @@ export type UnitProgress = {
   /** Any item touched. */
   started: boolean;
   complete: boolean;
+  /** Of `done`, the core items done only because a teacher marked them (0 without marks). */
+  marked: number;
 };
 
-export function unitProgress(unit: Pick<ProgressUnit, "id" | "items">, progress: CourseProgress): UnitProgress {
+function isFinished(status: ItemStatus): boolean {
+  return status === "done" || status === "tested-out";
+}
+
+/**
+ * A unit's core items done, of how many. With `marks`, items the teacher marked count as done too (and `marked` says
+ * how many of them the student hadn't done). Testing out stays the student's own: a mark is never a Quick Check pass.
+ */
+export function unitProgress(
+  unit: Pick<ProgressUnit, "id" | "items">,
+  progress: CourseProgress,
+  marks: CourseMarks = NO_MARKS,
+): UnitProgress {
   // A readiness unit: its required form is a core item, and nothing tests the unit out.
   if (readinessPlan(unit.items)) {
     const core = unit.items.filter((item) => !item.optional);
-    const statuses = unit.items.map((item) => ({ item, status: itemStatus(unit.id, item, progress, unit.items) }));
-    const done = statuses.filter(({ item, status }) => !item.optional && status === "done").length;
+    const statusOf = (item: ProgressItem, from = marks) => itemStatus(unit.id, item, progress, unit.items, from);
+    const statuses = unit.items.map((item) => ({ item, status: statusOf(item) }));
+    const doneCore = statuses.filter(({ item, status }) => !item.optional && status === "done");
+    const done = doneCore.length;
+    const marked = marks === NO_MARKS ? 0 : doneCore.filter(({ item }) => !isFinished(statusOf(item, NO_MARKS))).length;
     return {
       done,
       total: core.length,
@@ -856,16 +896,20 @@ export function unitProgress(unit: Pick<ProgressUnit, "id" | "items">, progress:
       testedOut: false,
       started: statuses.some(({ status }) => status !== "not-started"),
       complete: core.length > 0 && done === core.length,
+      marked,
     };
   }
   const core = unit.items.filter((item) => !item.optional && item.kind !== "testout");
   const testedOut = progress.testedOut[unit.id] === true;
-  const statuses = unit.items.map((item) => ({ item, status: itemStatus(unit.id, item, progress) }));
+  const statusOf = (item: ProgressItem, from = marks) => itemStatus(unit.id, item, progress, undefined, from);
+  const statuses = unit.items.map((item) => ({ item, status: statusOf(item) }));
   const doneCore = statuses.filter(
-    ({ item, status }) => !item.optional && item.kind !== "testout" && (status === "done" || status === "tested-out"),
-  ).length;
-  const done = testedOut ? core.length : doneCore;
+    ({ item, status }) => !item.optional && item.kind !== "testout" && isFinished(status),
+  );
+  const done = testedOut ? core.length : doneCore.length;
   const total = core.length;
+  const marked =
+    marks === NO_MARKS || testedOut ? 0 : doneCore.filter(({ item }) => !isFinished(statusOf(item, NO_MARKS))).length;
   return {
     done,
     total,
@@ -873,19 +917,46 @@ export function unitProgress(unit: Pick<ProgressUnit, "id" | "items">, progress:
     testedOut,
     started: testedOut || statuses.some(({ status }) => status !== "not-started"),
     complete: testedOut || (total > 0 && done === total),
+    marked,
   };
+}
+
+/**
+ * A readiness unit's core, done by the student, with no date saved yet: the unit page saves the date then (the spaced
+ * re-check opens about a week later). It takes no teacher marks on purpose: a mark never writes into the student's
+ * own progress, so the teacher's Undo can always take it away.
+ */
+export function readinessCoreDateDue(unit: Pick<ProgressUnit, "id" | "items">, progress: CourseProgress): boolean {
+  return (
+    readinessPlan(unit.items) !== null &&
+    progress.readiness?.[unit.id]?.coreDoneAt === undefined &&
+    unitProgress(unit, progress).complete
+  );
 }
 
 /**
  * The first core item not done yet: the "Next up" marker. Undefined when the unit is complete. A readiness unit (all
  * its items passed in) follows its own order: the intro, the questions, the tasks, Mar'tu's notes after a miss, the
- * mini-boss, the explain question (readiness.ts).
+ * mini-boss, the explain question (readiness.ts). With `marks`, items the teacher marked are passed over.
  */
-export function nextUpItem<T extends ProgressItem>(unitId: string, items: readonly T[], progress: CourseProgress): T | undefined {
+export function nextUpItem<T extends ProgressItem>(
+  unitId: string,
+  items: readonly T[],
+  progress: CourseProgress,
+  marks: CourseMarks = NO_MARKS,
+): T | undefined {
   const plan = readinessPlan(items);
-  if (plan) return readinessNextUp(unitId, items, plan, progress, (item) => itemStatus(unitId, item, progress, items));
+  if (plan) {
+    const marked = (id: string) => {
+      const found = items.find((item) => item.id === id);
+      return found !== undefined && itemMark(marks, unitId, found) !== undefined;
+    };
+    const statusOf = (item: T) => itemStatus(unitId, item, progress, items, marks);
+    return readinessNextUp(unitId, items, plan, progress, statusOf, marked);
+  }
   if (progress.testedOut[unitId]) return undefined;
   return items.find(
-    (item) => !item.optional && item.kind !== "testout" && itemStatus(unitId, item, progress) !== "done",
+    (item) =>
+      !item.optional && item.kind !== "testout" && itemStatus(unitId, item, progress, undefined, marks) !== "done",
   );
 }

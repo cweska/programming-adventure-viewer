@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CourseProgress } from "./contracts";
+import { NO_MARKS, normalizeMarks } from "./marks";
 import {
   PROGRESS_KEY,
   createProgressStore,
@@ -406,6 +407,7 @@ describe("unit progress", () => {
       testedOut: false,
       started: false,
       complete: false,
+      marked: 0,
     });
     const progress = apply(
       emptyProgress(),
@@ -435,6 +437,7 @@ describe("unit progress", () => {
       testedOut: true,
       started: true,
       complete: true,
+      marked: 0,
     });
   });
 
@@ -443,6 +446,74 @@ describe("unit progress", () => {
     const progress = apply(emptyProgress(), withExercise("hello/lesson/a", done), withExercise("hello/lesson/b", done));
     expect(nextUpItem("hello", unit.items, progress)?.id).toBe("quiz");
     expect(nextUpItem("hello", unit.items, withTestedOut("hello")(emptyProgress()))).toBeUndefined();
+  });
+});
+
+describe("teacher marks", () => {
+  const [lesson, quiz, project, challenge, article, , quickCheck] = unit.items;
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org" };
+  const marks = (...paths: string[]) => normalizeMarks(Object.fromEntries(paths.map((path) => [path, mark])));
+
+  it("an item mark makes the item done, and nothing else", () => {
+    const marked = marks("hello/quiz");
+    expect(itemStatus("hello", quiz, emptyProgress(), undefined, marked)).toBe("done");
+    expect(itemStatus("hello", quiz, emptyProgress())).toBe("not-started");
+    expect(itemStatus("hello", project, emptyProgress(), undefined, marked)).toBe("not-started");
+    expect(unitProgress(unit, emptyProgress(), marked)).toMatchObject({ done: 1, total: 3, marked: 1, complete: false });
+    expect(nextUpItem("hello", unit.items, emptyProgress(), marked)?.id).toBe("lesson");
+  });
+
+  it("task marks finish a lesson once every task is done or marked", () => {
+    expect(itemStatus("hello", lesson, emptyProgress(), undefined, marks("hello/lesson/a"))).toBe("in-progress");
+    const halfDone = withExercise("hello/lesson/b", done)(emptyProgress());
+    expect(itemStatus("hello", lesson, halfDone, undefined, marks("hello/lesson/a"))).toBe("done");
+    const both = marks("hello/lesson/a", "hello/lesson/b");
+    expect(itemStatus("hello", lesson, emptyProgress(), undefined, both)).toBe("done");
+    // Only lessons take task marks: an article's try-it task is part of the article.
+    expect(itemStatus("hello", article, emptyProgress(), undefined, marks("hello/article/try-it"))).toBe("not-started");
+  });
+
+  it("a unit mark makes every core item done and the unit complete, but never tested out", () => {
+    const marked = marks("hello");
+    for (const item of [lesson, quiz, project]) {
+      expect(itemStatus("hello", item, emptyProgress(), undefined, marked)).toBe("done");
+    }
+    // Optional items are extra: a unit mark leaves them as they are.
+    expect(itemStatus("hello", challenge, emptyProgress(), undefined, marked)).toBe("not-started");
+    expect(itemStatus("hello", quickCheck, emptyProgress(), undefined, marked)).toBe("not-started");
+    expect(unitProgress(unit, emptyProgress(), marked)).toEqual({
+      done: 3,
+      total: 3,
+      percent: 100,
+      testedOut: false,
+      started: true,
+      complete: true,
+      marked: 3,
+    });
+    expect(nextUpItem("hello", unit.items, emptyProgress(), marked)).toBeUndefined();
+    // What the student did counts as theirs, not as marked.
+    const quizDone = withQuiz("hello/quiz", 40)(emptyProgress());
+    expect(unitProgress(unit, quizDone, marked)).toMatchObject({ done: 3, marked: 2, complete: true });
+    const testedOut = withTestedOut("hello")(emptyProgress());
+    expect(unitProgress(unit, testedOut, marked)).toMatchObject({ testedOut: true, marked: 0 });
+  });
+
+  it("taking the mark away (Undo) gives back exactly what the student earned", () => {
+    const progress = apply(emptyProgress(), withExercise("hello/lesson/a", done), withQuiz("hello/quiz", 40));
+    const earned = { stats: unitProgress(unit, progress), next: nextUpItem("hello", unit.items, progress)?.id };
+    expect(unitProgress(unit, progress, marks("hello")).complete).toBe(true);
+    expect(unitProgress(unit, progress, NO_MARKS)).toEqual(earned.stats);
+    expect(nextUpItem("hello", unit.items, progress, NO_MARKS)?.id).toBe(earned.next);
+    expect(earned).toEqual({ stats: expect.objectContaining({ done: 1, complete: false, marked: 0 }), next: "lesson" });
+  });
+
+  it("never counts as passing a Quick Check, so it can't test the unit out", () => {
+    const form = { ...quickCheck, questionsToPass: undefined };
+    const marked = marks("hello", "hello/quick-check", "hello/quick-check/t1");
+    expect(itemStatus("hello", form, emptyProgress(), undefined, marked)).toBe("done");
+    // The pass that tests the unit out (LessonPlayer, QuizPlayer) takes no marks at all: only the student's own tasks.
+    expect(quickCheckPassed("hello", form, unit.items, emptyProgress())).toBe(false);
+    expect(unitProgress(unit, emptyProgress(), marked).testedOut).toBe(false);
   });
 });
 

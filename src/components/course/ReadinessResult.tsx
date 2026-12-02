@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { CourseProgress } from "../../lib/course/contracts";
+import { itemMark, markPath, NO_MARKS, type CourseMarks } from "../../lib/course/marks";
 import type { ProgressItem } from "../../lib/course/progress";
 import { exerciseKey } from "../../lib/course/schema";
 import {
@@ -45,7 +46,8 @@ function twinHref(unitId: string, items: readonly ProgressItem[], plan: Readines
 /**
  * The Readiness Check's result on the unit page (curriculum §5.5, teacher site requests 3 and 4): Part 1 skill by skill
  * (a twin in form B or C counts), the mini-boss (on your own, or with Mar'tu's version), the verdict once both are in,
- * and every missed skill with its "Start here" lesson and the twin to try.
+ * and every missed skill with its "Start here" lesson and the twin to try. A teacher's mark is not a Readiness
+ * measurement, so the result stays the student's own: a marked mini-boss gives no verdict, it is only said.
  */
 export function ReadinessResult({
   unitId,
@@ -54,6 +56,7 @@ export function ReadinessResult({
   skills,
   routes,
   progress,
+  marks = NO_MARKS,
 }: {
   unitId: string;
   items: readonly ProgressItem[];
@@ -61,6 +64,8 @@ export function ReadinessResult({
   skills: readonly ReadinessSkill[];
   routes: readonly ReadinessRouteProp[];
   progress: CourseProgress;
+  /** The teacher's marks (marks.ts): said in words, never counted. */
+  marks?: CourseMarks;
 }) {
   const result = readinessResult(unitId, items, plan, skills, progress);
   if (!result.visible) return null;
@@ -74,6 +79,10 @@ export function ReadinessResult({
   const first = plan.miniBoss ? progress.exercises[exerciseKey(unitId, plan.miniBoss)] : undefined;
   const counted = first?.done === true ? first : plan.twinBoss ? progress.exercises[exerciseKey(unitId, plan.twinBoss)] : undefined;
   const unaided = soloUnaided(counted);
+  const unitMarked = marks[markPath(unitId)] !== undefined;
+  // A marked mini-boss is said, not counted: there is still no verdict until the student does one.
+  const bossMarked =
+    result.miniBoss === "not-done" && miniBoss !== undefined && itemMark(marks, unitId, miniBoss) !== undefined;
   return (
     <section
       className={`readiness-result${result.verdict ? ` is-${result.verdict}` : ""}`}
@@ -103,11 +112,14 @@ export function ReadinessResult({
           {result.verdict === "ready" ? <span aria-hidden="true">★ </span> : null}
           {readinessVerdictText(result.verdict, result.score, result.total, unaided)}
         </p>
+      ) : bossMarked ? (
+        <p data-testid="readiness-boss-marked">Your teacher marked the mini-boss complete.</p>
       ) : miniBoss ? (
         <p data-testid="readiness-waiting">
           Next: <Link href={itemHref(unitId, miniBoss.id)}>{miniBoss.title}</Link>. Then Mar&apos;tu tells you the result.
         </p>
       ) : null}
+      {unitMarked ? <p data-testid="readiness-unit-marked">Your teacher marked this unit complete.</p> : null}
       {twinBoss ? (
         <p data-testid="readiness-next-boss">
           Next: <Link href={itemHref(unitId, twinBoss.id)}>{twinBoss.title}</Link>, on your own.

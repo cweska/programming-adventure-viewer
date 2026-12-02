@@ -7,6 +7,8 @@
  *   joinCodes/{CODE}          { classroomId, name }                               a student may read one by its code
  *   progress/{uid}            one document per student, written only by that student (and the teacher)
  *                             `imports` records work the student brought in from outside the class (imports.ts)
+ *   adjustments/{uid}         a teacher's marks for one student (course/marks.ts), written only by teachers.
+ *                             The student reads their own and sees the marks; they never go into progress/{uid}.
  *
  * The Firebase SDK is loaded on first use, so a site built without Firebase settings never downloads it.
  */
@@ -14,6 +16,7 @@ import type { FirebaseApp } from "firebase/app";
 import type { Auth, User } from "firebase/auth";
 import type { Firestore } from "firebase/firestore";
 import type { CourseProgress } from "../course/contracts";
+import type { TeacherMark } from "../course/marks";
 import { cloudConfig, normalizeJoinCode, isValidJoinCode, SCHOOL_DOMAIN } from "./config";
 import type { ImportRecords } from "./imports";
 import { summarizeCourse, type CourseSummary } from "./merge";
@@ -44,6 +47,19 @@ export type ProgressDoc = {
 };
 
 export type Classroom = { id: string; name: string; joinCode: string; createdBy: string; createdAt: string };
+
+/**
+ * A teacher's marks for one student. `course` keys are course paths ("unit", "unit/item", "unit/item/exercise");
+ * `campaign` keys are "module" or "module/lesson". Keys here are as the app uses them (fromStoredKey).
+ */
+export type AdjustmentsDoc = {
+  uid: string;
+  course?: Record<string, TeacherMark>;
+  campaign?: Record<string, TeacherMark>;
+  updatedAt: string;
+  /** The email of the teacher who changed it last. */
+  updatedBy: string;
+};
 
 type Sdk = {
   app: FirebaseApp;
@@ -302,4 +318,55 @@ export async function listProgress(classroomId: string | "all" | "none"): Promis
       ? await getDocs(base)
       : await getDocs(query(base, where("classroomId", "==", classroomId === "none" ? "" : classroomId)));
   return snap.docs.map((entry) => entry.data() as ProgressDoc);
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Teacher marks                                                                                     */
+/* ------------------------------------------------------------------------------------------------ */
+
+/**
+ * A mark's key as Firestore stores it inside the `course` or `campaign` map. The rules tests show a key with "/" in
+ * it can be written with setDoc(..., {merge: true}) and removed with deleteField(), so it is stored as it is. (Never
+ * as a dotted field path in updateDoc: the SDK refuses "/" there.) If that ever changes, this pair is the one place
+ * to change.
+ */
+export function toStoredKey(key: string): string {
+  return key;
+}
+
+/** The app's key for a key read from Firestore (the other half of toStoredKey). */
+export function fromStoredKey(stored: string): string {
+  return stored;
+}
+
+function fromStoredMarks(value: unknown): Record<string, TeacherMark> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, TeacherMark>).map(([key, mark]) => [fromStoredKey(key), mark]),
+  );
+}
+
+/**
+ * Listens to one student's marks: `onDoc` hears the document now and after every change (null while there is none).
+ * Each change costs one read. `onError` hears why it stopped (for example, rules that don't have marks yet), and no
+ * more changes come after it. Resolves to the way to stop listening.
+ */
+export async function watchAdjustments(
+  uid: string,
+  onDoc: (doc: AdjustmentsDoc | null) => void,
+  onError: (error: unknown) => void,
+): Promise<() => void> {
+  const sdk = await firebaseSdk();
+  return sdk.storeLib.onSnapshot(
+    sdk.storeLib.doc(sdk.db, "adjustments", uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onDoc(null);
+        return;
+      }
+      const data = snap.data() as AdjustmentsDoc;
+      onDoc({ ...data, course: fromStoredMarks(data.course), campaign: fromStoredMarks(data.campaign) });
+    },
+    onError,
+  );
 }

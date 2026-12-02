@@ -119,11 +119,19 @@ describe("CourseMap", () => {
   });
 
   it("words unit status plainly", () => {
-    const base = { done: 0, total: 3, percent: 0, testedOut: false, started: false, complete: false };
+    const base = { done: 0, total: 3, percent: 0, testedOut: false, started: false, complete: false, marked: 0 };
     expect(unitStatusText(base)).toBe("Not started");
     expect(unitStatusText({ ...base, started: true, done: 1 })).toBe("1 of 3 done");
     expect(unitStatusText({ ...base, started: true, done: 3, complete: true })).toBe("Complete");
     expect(unitStatusText({ ...base, testedOut: true, complete: true })).toBe("Tested out");
+  });
+
+  it("says when a teacher marked a unit's items complete", () => {
+    const complete = { done: 3, total: 3, percent: 100, testedOut: false, started: true, complete: true };
+    expect(unitStatusText({ ...complete, marked: 3 })).toBe("Marked complete by your teacher");
+    expect(unitStatusText({ ...complete, marked: 1 })).toBe("Complete · 1 marked by your teacher");
+    // Not complete yet: the marked items count as done, nothing more.
+    expect(unitStatusText({ ...complete, done: 2, complete: false, marked: 1 })).toBe("2 of 3 done");
   });
 });
 

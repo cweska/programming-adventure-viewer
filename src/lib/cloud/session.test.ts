@@ -4,13 +4,23 @@ import { PROGRESS_KEY, emptyProgress, withExercise } from "../course/progress";
 import { campaignOutline } from "../lesson/modules";
 import { saveKey } from "../lesson/save-format";
 import { SET_ASIDE_KEY } from "./claim";
-import type { Identity, ProgressDoc } from "./client";
+import type { AdjustmentsDoc, Identity, ProgressDoc } from "./client";
 import { MAX_IMPORTS, PENDING_IMPORT_KEY, importId, type ImportRecord } from "./imports";
 import { OWNER_KEY } from "./owner";
 import { exportProgress } from "./transfer";
 
 /** The sign-in listener session.ts hands to watchSignIn, so a test can sign a student in. */
 const auth = vi.hoisted(() => ({ listener: null as ((identity: Identity | null) => void) | null }));
+
+/** Each watch session.ts starts on a student's marks, so a test can send it the teacher's document or an error. */
+type MarksWatch = {
+  uid: string;
+  onDoc: (doc: AdjustmentsDoc | null) => void;
+  onError: (error: unknown) => void;
+  stop: () => void;
+  stopped: boolean;
+};
+const marksFeed = vi.hoisted(() => ({ watches: [] as MarksWatch[] }));
 
 vi.mock("./config", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./config")>()),
@@ -25,6 +35,13 @@ vi.mock("./client", () => ({
   signInMessage: vi.fn(() => ""),
   signInWithSchoolGoogle: vi.fn(async () => undefined),
   signOutOfClass: vi.fn(async () => undefined),
+  watchAdjustments: vi.fn(
+    async (uid: string, onDoc: MarksWatch["onDoc"], onError: MarksWatch["onError"]): Promise<() => void> => {
+      const watch: MarksWatch = { uid, onDoc, onError, stopped: false, stop: () => (watch.stopped = true) };
+      marksFeed.watches.push(watch);
+      return watch.stop;
+    },
+  ),
   watchSignIn: vi.fn(async (listener: (identity: Identity | null) => void) => {
     auth.listener = listener;
     return () => undefined;
@@ -104,6 +121,7 @@ async function load() {
   const session = await import("./session");
   const owner = await import("./owner");
   const progress = await import("../course/progress");
+  const marks = await import("../course/marks");
   const freeze = await import("../browser-freeze");
   const client = await import("./client");
   // Loaded here first, so the sign-in's own dynamic import of it is quick.
@@ -111,7 +129,7 @@ async function load() {
   const { campaignOutline } = await import("../lesson/modules");
   const outline = campaignOutline();
   session.provideOutlines(outline, UNITS);
-  return { session, owner, progress, freeze, client, claim, outline };
+  return { session, owner, progress, marks, freeze, client, claim, outline };
 }
 
 async function avaWasHere() {
@@ -965,5 +983,119 @@ describe("adding a progress file", () => {
     expect(await m.session.addProgressFile(text, confirm)).toBe("That file has nothing that isn't already here.");
     expect(confirm).not.toHaveBeenCalled();
     expect(tab.location.reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("teacher marks", () => {
+  beforeEach(() => {
+    auth.listener = null;
+    vi.resetAllMocks();
+    marksFeed.watches.length = 0;
+  });
+  afterEach(() => {
+    auth.listener?.(null);
+    vi.unstubAllGlobals();
+  });
+
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org", byName: "Mr. Weska" };
+  const teacherDoc: AdjustmentsDoc = {
+    uid: "uid-ben",
+    course: { "unit-1": mark, "unit-1/hello/two": mark, "not a path!": mark },
+    campaign: { "emberkeep/first-words": mark },
+    updatedAt: mark.at,
+    updatedBy: mark.by,
+  };
+
+  /** Ben's own browser, level with his class copy: nothing needs saving. */
+  async function bensBrowser() {
+    const tab = openTab({ [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) });
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classDoc("uid-ben", courseWith("unit-1/hello/one")));
+    return { tab, m };
+  }
+
+  it("shows the teacher's marks once the sync runs, and saves nothing because of them", async () => {
+    const { tab, m } = await bensBrowser();
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState().status).toBe("signed-in");
+    expect(marksFeed.watches.map((watch) => watch.uid)).toEqual(["uid-ben"]);
+    const before = tab.localStorage.writes.length;
+
+    marksFeed.watches[0].onDoc(teacherDoc);
+    expect(m.marks.getCourseMarks()).toEqual({ "unit-1": mark, "unit-1/hello/two": mark });
+    expect(m.session.cloudState().marks.campaign).toEqual({ "emberkeep/first-words": mark });
+
+    // Only shown: the tab closing sends nothing to the class, and nothing goes into this browser's progress.
+    m.progress.flushCourseProgress();
+    expect(await m.session.flushCloudSaves()).toBe(true);
+    await settle();
+    expect(m.client.saveOwnProgress).not.toHaveBeenCalled();
+    expect(tab.localStorage.writes.slice(before)).toEqual([]);
+    expect(m.progress.getCourseProgress()).toEqual(courseWith("unit-1/hello/one"));
+
+    // The teacher's Undo: the next document has no marks, and none are shown.
+    marksFeed.watches[0].onDoc(null);
+    expect(m.marks.getCourseMarks()).toBe(m.marks.NO_MARKS);
+    expect(m.session.cloudState().marks.campaign).toEqual({});
+  });
+
+  it("shows none while the student hasn't said whose saved work this is, and starts once they answer", async () => {
+    openTab(workedHere());
+    const m = await load();
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState().status).toBe("claim");
+    expect(m.client.watchAdjustments).not.toHaveBeenCalled();
+
+    await m.session.answerClaim(true);
+    await settle();
+    expect(m.session.cloudState().status).toBe("signed-in");
+    expect(marksFeed.watches.map((watch) => watch.uid)).toEqual(["uid-ben"]);
+  });
+
+  it("stops and forgets the marks when the student signs out", async () => {
+    const { m } = await bensBrowser();
+    await signIn(m, "uid-ben");
+    marksFeed.watches[0].onDoc(teacherDoc);
+    expect(m.marks.getCourseMarks()).not.toBe(m.marks.NO_MARKS);
+
+    auth.listener?.(null);
+    await settle();
+    expect(marksFeed.watches[0].stopped).toBe(true);
+    expect(m.marks.getCourseMarks()).toBe(m.marks.NO_MARKS);
+    expect(m.session.cloudState().marks.campaign).toEqual({});
+    // A late document from the old watch changes nothing.
+    marksFeed.watches[0].onDoc(teacherDoc);
+    expect(m.marks.getCourseMarks()).toBe(m.marks.NO_MARKS);
+  });
+
+  it("stops the last student's marks when someone else signs in", async () => {
+    const { m } = await bensBrowser();
+    await signIn(m, "uid-ben");
+    marksFeed.watches[0].onDoc(teacherDoc);
+    auth.listener?.(student("uid-ava"));
+    await settle();
+    expect(marksFeed.watches[0].stopped).toBe(true);
+    expect(m.marks.getCourseMarks()).toBe(m.marks.NO_MARKS);
+  });
+
+  it("gives a teacher who isn't a student no marks", async () => {
+    openTab({});
+    const m = await load();
+    m.session.startCloud();
+    await settle();
+    auth.listener?.({ uid: "t", email: "carter.weska@gmail.com", displayName: "Carter", student: false, teacher: true });
+    await settle();
+    expect(m.session.cloudState().status).toBe("signed-in");
+    expect(m.client.watchAdjustments).not.toHaveBeenCalled();
+  });
+
+  it("shows no marks when they can't be read (rules without marks yet)", async () => {
+    const { m } = await bensBrowser();
+    await signIn(m, "uid-ben");
+    marksFeed.watches[0].onDoc(teacherDoc);
+    marksFeed.watches[0].onError(refusal());
+    expect(m.marks.getCourseMarks()).toBe(m.marks.NO_MARKS);
+    expect(m.session.cloudState().marks.campaign).toEqual({});
+    expect(m.session.cloudState().notice).toBe("");
   });
 });

@@ -15,6 +15,16 @@
       "collectionGroup": "progress",
       "fieldPath": "imports",
       "indexes": []
+    },
+    {
+      "collectionGroup": "adjustments",
+      "fieldPath": "course",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "adjustments",
+      "fieldPath": "campaign",
+      "indexes": []
     }
   ]
 }

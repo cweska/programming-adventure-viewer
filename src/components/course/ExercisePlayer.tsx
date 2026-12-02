@@ -139,6 +139,11 @@ export type ExercisePlayerProps = {
    * version" (the Readiness Check's two mini-bosses are one program with other names: readiness.ts).
    */
   compareFrom?: readonly string[];
+  /**
+   * The teacher marked this complete (marks.ts). Only said, with the way on: Help, Predict, grading and the side quest
+   * still follow the student's own `done`, and their own pass celebrates as usual.
+   */
+  marked?: boolean;
 };
 
 type RunView = {
@@ -435,6 +440,13 @@ const STATE_MARK: Record<CheckpointState, { icon: string; words: string }> = {
 /** A step that passed before but fails on the latest run (its pass stays recorded). */
 const SLIPPED_MARK = { icon: "↺", words: "Was done. Check it again" };
 
+/** What the teacher marked complete, in the student's words. */
+function markedNoun(mode: PlayerMode): string {
+  if (mode === "testout") return "task";
+  if (mode === "project" || mode === "challenge") return mode;
+  return "exercise";
+}
+
 /* ---------------------------------------------------------------------------------------------- */
 /* The player                                                                                      */
 /* ---------------------------------------------------------------------------------------------- */
@@ -449,6 +461,7 @@ export function ExercisePlayer({
   next,
   onDone,
   compareFrom,
+  marked = false,
 }: ExercisePlayerProps) {
   const progress = useCourseProgress();
   const saved: ExerciseProgress | undefined = progress.exercises[key];
@@ -1598,6 +1611,25 @@ export function ExercisePlayer({
                 <p className="ex-takeaway" data-testid="takeaway">
                   <span className="ex-takeaway-label">Remember:</span> <Prose text={exercise.takeaway} glossary={glossary} inline />
                 </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {marked && !done ? (
+            <div className="ex-marked" data-testid="exercise-marked">
+              <p>
+                Your teacher marked this {markedNoun(mode)} complete. You can still do it, or go on.
+              </p>
+              {next ? (
+                next.href ? (
+                  <Link className="course-button ex-next" href={next.href} data-testid="marked-next">
+                    {next.label} <span aria-hidden="true">→</span>
+                  </Link>
+                ) : (
+                  <button type="button" className="ex-next" data-testid="marked-next" onClick={next.onClick}>
+                    {next.label} <span aria-hidden="true">→</span>
+                  </button>
+                )
               ) : null}
             </div>
           ) : null}

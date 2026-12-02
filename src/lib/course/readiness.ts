@@ -325,7 +325,8 @@ export function readinessStatus(
 
 /**
  * "Next up" in a readiness unit (teacher site request 1.5): the intro, the questions, the tasks, Mar'tu's notes when
- * something was missed, the mini-boss, the explain question. `statusOf` is the item's readiness status.
+ * something was missed, the mini-boss, the explain question. `statusOf` is the item's readiness status. `marked` says
+ * whether the teacher marked an item done (marks.ts): a marked Part 1 A needs no try and has nothing missed.
  */
 export function readinessNextUp<T extends ProgressItem>(
   unitId: string,
@@ -333,6 +334,7 @@ export function readinessNextUp<T extends ProgressItem>(
   plan: ReadinessPlan,
   progress: CourseProgress,
   statusOf: (item: T) => ItemStatus,
+  marked: (id: string) => boolean = () => false,
 ): T | undefined {
   const item = (id: string | undefined) => (id === undefined ? undefined : items.find((entry) => entry.id === id));
   const open = (id: string | undefined) => {
@@ -341,10 +343,12 @@ export function readinessNextUp<T extends ProgressItem>(
   };
   const intro = open(plan.intro);
   if (intro) return intro;
-  const questions = item(plan.questions[plan.required]);
-  if (questions && (progress.quizzes[key(unitId, questions.id)]?.attempts ?? 0) === 0) return questions;
-  if (!part1Tried(unitId, items, plan, progress)) return item(plan.required);
-  const missed = part1Missed(unitId, items, plan, progress);
+  const formMarked = marked(plan.required);
+  // The questions are done once answered (a quiz's status), or marked.
+  const questions = open(plan.questions[plan.required]);
+  if (questions) return questions;
+  if (!formMarked && !part1Tried(unitId, items, plan, progress)) return item(plan.required);
+  const missed = !formMarked && part1Missed(unitId, items, plan, progress);
   if (missed && plan.review && progress.read[key(unitId, plan.review)] !== true) return item(plan.review);
   const boss = open(plan.miniBoss);
   if (boss) return boss;

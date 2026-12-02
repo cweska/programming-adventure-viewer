@@ -21,6 +21,10 @@ from outside their account (see *Work saved before accounts* below), a short rec
 many tasks, quizzes and adventures it added (the newest 20 are kept). No grades, no other student data. Students can
 read and write only their own document; only accounts listed in `admins` can read everyone's.
 
+Work a teacher marks complete for a student is kept apart, in `adjustments/{uid}`: what was marked, when, and by
+which teacher. Only teachers write it. A student can read their own, so they see "Marked complete by your teacher",
+but the marks never go into their own progress, so a teacher can always undo one.
+
 ## One-time setup (about 20 minutes)
 
 Use a **separate Firebase project** for Emberkeep, made while signed in with the school Google account so it sits in
@@ -59,7 +63,8 @@ project: deploying these rules there would replace that app's rules.
    Deploy the rules before you merge site changes that save new fields. The rules refuse fields they don't know, so
    until the new rules are deployed, every save from the new site would fail. (The import records are one such
    field. When the rules keep refusing a save that carries one, it is sent again without it, so students' work
-   still gets through, but the record is lost.)
+   still gets through, but the record is lost.) Teacher marks need the new rules too: until they are deployed,
+   students see no marks, and their own work is not affected.
 7. **Make yourself the teacher.** *Firestore Database > Start collection*: collection `admins`, document ID your
    school email in lower case (`carter.weska@cottonwoodclassical.org`), one field such as `name` = your name.
    Add another document for any other teacher.

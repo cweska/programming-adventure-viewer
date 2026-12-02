@@ -1,15 +1,20 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { applyRun, helpRungs, isCampaignMode, LAST_HINT_LABEL, solutionUnlocked } from "../../components/course/exercise-logic";
 import { campaignModeSettings } from "../../components/course/LessonPlayer";
+import { ReadinessResult } from "../../components/course/ReadinessResult";
 import type { CourseProgress, ExerciseProgress } from "./contracts";
+import { normalizeMarks } from "./marks";
 import {
   emptyExercise,
   emptyProgress,
   itemStatus,
   nextUpItem,
   normalizeProgress,
+  readinessCoreDateDue,
   unitProgress,
   withExercise,
   withOwnWords,
@@ -318,6 +323,77 @@ describe("site request 1: the parallel forms lock until Part 1 A and Mar'tu's no
     // Setting the same value twice changes nothing.
     const once = apply(emptyProgress(), withReadiness(U, { recheckOpen: true }));
     expect(withReadiness(U, { recheckOpen: true })(once)).toBe(once);
+  });
+});
+
+describe("teacher marks in the Readiness Check", () => {
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org" };
+  const marks = (...paths: string[]) => normalizeMarks(Object.fromEntries(paths.map((path) => [path, mark])));
+  const statusWith = (progress: CourseProgress, id: string, marked: ReturnType<typeof marks>) => itemStatus(U, item(id), progress, items, marked);
+
+  it("a unit mark finishes the core and leaves Next up empty, but the Readiness result stays the student's own", () => {
+    const marked = marks(U);
+    const progress = apply(emptyProgress(), read("before-we-continue"), ...passAll("rc-part1-a", [2]));
+    expect(unitProgress(unit, progress, marked)).toMatchObject({ done: 5, total: 5, complete: true, testedOut: false, marked: 4 });
+    expect(nextUpItem(U, items, progress, marked)).toBeUndefined();
+    for (const id of ["rc-part1-a", "rc-part1-a-questions", "rc-miniboss-a", "rc-explain"]) expect(statusWith(progress, id, marked), id).toBe("done");
+    // The practice forms and the re-check are optional: a unit mark doesn't touch them.
+    expect(statusWith(progress, "rc-part1-b", marked)).toBe("not-started");
+    // A mark is not a Readiness measurement: no score, no mini-boss, no verdict from it.
+    expect(readinessResult(U, items, plan, skills, progress)).toMatchObject({ miniBoss: "not-done", verdict: null });
+    expect(readinessResult(U, items, plan, skills, progress).score).toBeLessThan(13);
+  });
+
+  it("a mark on Part 1 A counts its questions too, and sends Next up past the notes to the mini-boss", () => {
+    const marked = marks(`${U}/rc-part1-a`);
+    expect(nextUpItem(U, items, emptyProgress(), marked)?.id).toBe("before-we-continue");
+    const missedOne = apply(emptyProgress(), read("before-we-continue"), ...passAll("rc-part1-a", [2]));
+    expect(nextUpItem(U, items, missedOne)?.id).toBe("rc-part1-a-questions");
+    expect(nextUpItem(U, items, missedOne, marked)?.id).toBe("rc-miniboss-a");
+    expect(statusWith(missedOne, "rc-part1-a", marked)).toBe("done");
+    expect(statusWith(missedOne, "rc-part1-a-questions", marked)).toBe("done");
+    // Forms B and C are practice that opens after the student's own Part 1 A and Mar'tu's notes: still locked.
+    expect(formsUnlocked(U, items, plan, missedOne)).toBe(false);
+  });
+
+  it("the result says what the teacher marked, and gives no verdict for it", () => {
+    const tried = apply(emptyProgress(), allQuestions("rc-part1-a-questions"), ...passAll("rc-part1-a"));
+    const render = (marked: ReturnType<typeof marks>) =>
+      renderToStaticMarkup(
+        createElement(ReadinessResult, { unitId: U, items, plan, skills, routes: readinessRoutes(U), progress: tried, marks: marked }),
+      );
+    const plain = render(marks());
+    expect(plain).toContain('data-testid="readiness-waiting"');
+    expect(plain).not.toContain("Your teacher");
+    const boss = render(marks(`${U}/rc-miniboss-a`));
+    expect(boss).toContain("Your teacher marked the mini-boss complete.");
+    expect(boss).not.toContain('data-testid="readiness-waiting"');
+    expect(boss).toContain('data-verdict="waiting"');
+    const whole = render(marks(U));
+    expect(whole).toContain("Your teacher marked the mini-boss complete.");
+    expect(whole).toContain("Your teacher marked this unit complete.");
+    expect(whole).not.toContain('data-testid="readiness-verdict"');
+  });
+
+  it("never saves the Readiness date because of a mark: only once the student did the core", () => {
+    const core = apply(
+      emptyProgress(),
+      read("before-we-continue"),
+      allQuestions("rc-part1-a-questions"),
+      ...passAll("rc-part1-a"),
+      boss("rc-miniboss-a"),
+    );
+    // Everything marked: the unit page shows it complete, and saves nothing.
+    expect(unitProgress(unit, emptyProgress(), marks(U)).complete).toBe(true);
+    expect(readinessCoreDateDue(unit, emptyProgress())).toBe(false);
+    expect(readinessCoreDateDue(unit, core)).toBe(false);
+    // The student's own core: the date is due, once.
+    const done = apply(core, answer("rc-explain", [0]));
+    expect(readinessCoreDateDue(unit, done)).toBe(true);
+    expect(readinessCoreDateDue(unit, apply(done, withReadiness(U, { coreDoneAt: 5 })))).toBe(false);
+    // Every other unit has no Readiness date at all.
+    const lists = unitOutline(allUnits.find((entry) => entry.id === "lists")!);
+    expect(readinessCoreDateDue(lists, emptyProgress())).toBe(false);
   });
 });
 

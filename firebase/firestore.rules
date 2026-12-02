@@ -80,6 +80,25 @@ service cloud.firestore {
       allow delete: if isTeacher();
     }
 
+    // A teacher's marks for one student: work the teacher counts as done, on top of what the student did. Only
+    // teachers write them. The student reads their own, to see them on screen, even before there are any.
+    // Rules can't check each mark in a map, so the app shows them only as text. The caps leave room to spare.
+    match /adjustments/{uid} {
+      function validMarks(data) {
+        return data.keys().hasOnly(['uid', 'course', 'campaign', 'updatedAt', 'updatedBy'])
+          && data.uid == uid
+          && data.updatedBy == request.auth.token.email.lower()
+          && data.updatedAt is string
+          && (!('course' in data) || (data.course is map && data.course.size() <= 1000))
+          && (!('campaign' in data) || (data.campaign is map && data.campaign.size() <= 300));
+      }
+
+      allow get: if (signedIn() && request.auth.uid == uid) || isTeacher();
+      allow list: if isTeacher();
+      allow create, update: if isTeacher() && validMarks(request.resource.data);
+      allow delete: if isTeacher();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

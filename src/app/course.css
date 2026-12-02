@@ -271,6 +271,21 @@
   border: 1px solid #a86458;
 }
 
+/* Done because the teacher marked it, not because the student did it: quiet, never a second "Done". */
+.marked-tag {
+  color: var(--course-violet-soft);
+  font-size: 0.82rem;
+  font-style: italic;
+  white-space: nowrap;
+}
+
+.teacher-mark-note {
+  margin: 0;
+  padding: 10px 14px;
+  border-left: 4px solid var(--course-violet);
+  background: var(--course-violet-bg);
+}
+
 .status-badge {
   color: var(--course-muted);
   border: 1px solid var(--course-line);

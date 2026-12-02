@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { itemMark, useCourseMarks } from "../../lib/course/marks";
 import {
   coursePreset,
   itemStatus,
   markReadiness,
   nextUpItem,
+  readinessCoreDateDue,
   unitProgress,
   useCourseProgress,
   useProgressReady,
@@ -118,16 +120,18 @@ function formLabel(title: string): string {
  */
 export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPageProps) {
   const progress = useCourseProgress();
-  const stats = unitProgress(unit, progress);
+  // The teacher's marks change what is shown here, never what is saved (marks.ts).
+  const marks = useCourseMarks();
+  const stats = unitProgress(unit, progress, marks);
   const plan = readinessPlan(unit.items);
   const teacher = usePreviewFlag();
   const now = useNow();
   useRecheckSwitch(unit.id, plan !== null);
-  // The core's date, once: the spaced re-check opens about a week after it.
-  const coreDoneAt = progress.readiness?.[unit.id]?.coreDoneAt;
+  // The core's date, once, when the student did the core: the spaced re-check opens about a week after it.
+  const coreDateDue = readinessCoreDateDue(unit, progress);
   useEffect(() => {
-    if (plan && stats.complete && coreDoneAt === undefined) markReadiness(unit.id, { coreDoneAt: Date.now() });
-  }, [plan, stats.complete, coreDoneAt, unit.id]);
+    if (coreDateDue) markReadiness(unit.id, { coreDoneAt: Date.now() });
+  }, [coreDateDue, unit.id]);
   // A Quick Check can have more than one form (qc1-a, qc1-b), each with its questions quiz (qc1-a-questions).
   // They all live in the Quick Check offer, not in the lesson list.
   const forms = plan
@@ -140,12 +144,15 @@ export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPage
   const rowState = (item: ProgressItem) => (plan ? readinessRowState(unit.id, unit.items, plan, item, progress, now, teacher) : "open");
   const items = unit.items.filter((item) => !inOffer.has(item.id) && rowState(item) !== "hidden");
   // A readiness unit's Next up reads the whole unit (a twin in another form counts).
-  const nextUp = plan ? nextUpItem(unit.id, unit.items, progress) : nextUpItem(unit.id, items, progress);
+  const nextUp = plan ? nextUpItem(unit.id, unit.items, progress, marks) : nextUpItem(unit.id, items, progress, marks);
   const light = coursePreset(progress.settings) === "short";
   const skills = READINESS_ITEMS[unit.id];
   // Under the first locked row: what Part 1 A still needs (a task skipped without a Run is named), never a bare lock.
+  // Not once the teacher marked Part 1 A complete: it needs nothing more. (Forms B and C stay locked: practice.)
   const firstLocked = plan ? items.find((item) => rowState(item) === "locked")?.id : undefined;
-  const lockWhy = plan && firstLocked ? lockReason(unit.id, unit.items, plan, progress) : null;
+  const required = plan ? unit.items.find((item) => item.id === plan.required) : undefined;
+  const requiredMarked = required !== undefined && itemMark(marks, unit.id, required) !== undefined;
+  const lockWhy = plan && firstLocked && !requiredMarked ? lockReason(unit.id, unit.items, plan, progress) : null;
 
   return (
     <main className="course-page" data-testid="unit-page" data-unit={unit.id}>
@@ -186,7 +193,15 @@ export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPage
       </section>
 
       {plan && skills && readinessRoutes ? (
-        <ReadinessResult unitId={unit.id} items={unit.items} plan={plan} skills={skills} routes={readinessRoutes} progress={progress} />
+        <ReadinessResult
+          unitId={unit.id}
+          items={unit.items}
+          plan={plan}
+          skills={skills}
+          routes={readinessRoutes}
+          progress={progress}
+          marks={marks}
+        />
       ) : null}
 
       {quickCheck ? (
@@ -220,7 +235,11 @@ export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPage
         <h2 id="unit-items-title">Lessons and more</h2>
         <ol className="item-list">
           {items.map((item) => {
-            const status = itemStatus(unit.id, item, progress, plan ? unit.items : undefined);
+            const unitItems = plan ? unit.items : undefined;
+            const status = itemStatus(unit.id, item, progress, unitItems, marks);
+            // Done only because the teacher marked it: the student hasn't done it (or tested out of it) themselves.
+            const earned = status === "done" ? itemStatus(unit.id, item, progress, unitItems) : status;
+            const marked = status === "done" && earned !== "done" && earned !== "tested-out";
             const isNext = nextUp?.id === item.id;
             const locked = rowState(item) === "locked";
             return (
@@ -229,6 +248,7 @@ export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPage
                 className={`item-row kind-row-${item.kind}${isNext ? " is-next" : ""}${locked ? " is-locked" : ""}`}
                 data-testid={`item-row-${item.id}`}
                 data-locked={locked ? "true" : undefined}
+                data-marked={marked ? "true" : undefined}
               >
                 <div className="item-row-badges">
                   <KindBadge kind={item.kind} label={plan && item.kind === "testout" ? READINESS_TESTOUT_LABEL : undefined} />
@@ -259,6 +279,11 @@ export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPage
                   ) : (
                     <StatusBadge status={status} testId={`item-status-${item.id}`} />
                   )}
+                  {marked && !locked ? (
+                    <span className="marked-tag" data-testid={`item-marked-${item.id}`}>
+                      Marked by your teacher
+                    </span>
+                  ) : null}
                 </div>
               </li>
             );
