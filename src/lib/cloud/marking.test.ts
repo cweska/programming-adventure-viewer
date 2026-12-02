@@ -4,6 +4,7 @@ import {
   adjustmentsByUid,
   entriesWritten,
   inBatches,
+  markFailureText,
   markWrites,
   teacherMark,
   withMarks,
@@ -102,5 +103,34 @@ describe("the Teacher view's copy of the marks", () => {
     // Nothing to take away: no document, no such mark.
     expect(withoutMarks(after, [{ uid: "zed", area: "course", key: "hello" }])).toEqual(after);
     expect(withoutMarks(after, [{ uid: "ava", area: "campaign", key: "emberkeep" }])).toEqual(after);
+  });
+});
+
+describe("markFailureText", () => {
+  const refused = { code: "permission-denied" };
+
+  it("points at the admins list and the rules when they said no", () => {
+    expect(markFailureText(refused, { kind: "mark" })).toBe(
+      "That mark didn't save. This account isn't allowed to save marks. Check that it is in the admins list and " +
+        "that the rules are deployed (docs/firebase-setup.md, step 6), then try again.",
+    );
+    expect(markFailureText({ code: "unauthenticated" }, { kind: "undo" })).toMatch(/^Undo didn't save\. This account/);
+  });
+
+  it("says to try again for anything else", () => {
+    expect(markFailureText(new Error("boom"), { kind: "mark" })).toBe("That mark didn't save. Wait a moment, then try again.");
+    expect(markFailureText(undefined, { kind: "undo" })).toBe("Undo didn't save. Wait a moment, then try again.");
+  });
+
+  it("says how far a bulk mark got, and that pressing again marks the rest", () => {
+    expect(markFailureText(new Error("boom"), { kind: "bulk", written: 0, total: 45 })).toBe(
+      "The marks didn't save. Wait a moment, then try again.",
+    );
+    expect(markFailureText(new Error("boom"), { kind: "bulk", written: 20, total: 45 })).toBe(
+      "Marked for 20 of 45 students, then it stopped. Wait a moment, then press Mark complete… again for the rest.",
+    );
+    expect(markFailureText(refused, { kind: "bulk", written: 20, total: 45 })).toMatch(
+      /^Marked for 20 of 45 students, then it stopped\. This account .* then press Mark complete… again for the rest\.$/,
+    );
   });
 });

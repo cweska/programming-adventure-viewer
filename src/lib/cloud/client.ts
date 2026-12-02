@@ -398,7 +398,8 @@ export async function listAdjustments(): Promise<AdjustmentsDoc[]> {
  * Marks each entry complete for its student, as `teacher`. Each student's marks go in one write that merges into
  * their document, so marks already there stay. Students go MARK_BATCH_SIZE to a batch, and `onBatch` hears how many
  * students are done after each one. A batch that fails stops the rest: the batches before it are saved. Resolves to
- * the mark written.
+ * the mark written. While the browser is offline nothing fails: each write waits until the connection is back (the
+ * Teacher view says so), and is lost if the page closes first. The same goes for removeMark.
  */
 export async function setMarks(
   entries: readonly MarkEntry[],

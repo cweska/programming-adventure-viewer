@@ -4,7 +4,8 @@
  *
  * Every thing a teacher can mark is in one of four states for a student:
  *   earned   the student did it themselves: "Done", and nothing to mark
- *   marked   a teacher marked this very thing: who and when, and Undo
+ *   marked   a teacher marked this very thing: who and when, and Undo (in the campaign, even once the student is past
+ *            it, since the mark is what moved them on)
  *   covered  it counts as done through another mark (the whole unit, the whole item, a later lesson, every task)
  *   open     not done yet: how far the student is, and "Mark complete"
  */
@@ -147,12 +148,14 @@ function lessonState(
   row: CampaignRow | null | undefined,
   marks: CampaignMarks,
 ): MarkState {
+  const lesson = module.lessons[index];
+  // The mark comes before the student's place: the mark is what moves their place past the lesson (the Player opens
+  // the next one), so a place past it can't say they did it themselves, and the mark keeps its Undo.
+  const own = marks[`${module.id}/${lesson.id}`];
+  if (own) return { kind: "marked", mark: own };
   const place = row ? rank(row, outlineLessons(module)) : null;
   // Lessons go in order: a student in a later lesson finished this one.
   if (place && (place[0] > index || (place[0] === index && place[2] === 1))) return DONE;
-  const lesson = module.lessons[index];
-  const own = marks[`${module.id}/${lesson.id}`];
-  if (own) return { kind: "marked", mark: own };
   const { lessonIds, moduleMarked } = markedLessons(module.id, marks);
   if (moduleMarked) return { kind: "covered", text: "Marked with the whole module" };
   if (module.lessons.slice(index + 1).some((later) => lessonIds.has(later.id))) {
@@ -169,10 +172,11 @@ function moduleState(
   row: CampaignRow | null | undefined,
   marks: CampaignMarks,
 ): MarkState {
-  const own = campaignCell(module, row);
-  if (own.state === "done") return DONE;
+  // As with a lesson: a module mark is what lets the student finish the module, so it shows while it is there.
   const mark = marks[module.id];
   if (mark) return { kind: "marked", mark };
+  const own = campaignCell(module, row);
+  if (own.state === "done") return DONE;
   const shown = campaignCell(module, row, marks);
   if (shown.state === "done") return { kind: "covered", text: "Done (last lesson marked)" };
   return { kind: "open", text: campaignCellText(shown) };

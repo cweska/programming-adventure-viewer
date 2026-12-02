@@ -198,7 +198,7 @@ describe("campaignTree", () => {
 
   it("says Done for a module the student finished, and for a lesson they finished in place", () => {
     const finished = { ...row, lessonId: "l3", beatId: "g", status: "completed" as const };
-    expect(flat(campaignTree(modules, { keep: finished }, { keep: mark }))).toEqual([
+    expect(flat(campaignTree(modules, { keep: finished }, NO_MARKS))).toEqual([
       "keep: earned Done",
       "keep/l1: earned Done",
       "keep/l2: earned Done",
@@ -206,6 +206,39 @@ describe("campaignTree", () => {
     ]);
     const lessonDone = { ...row, beatId: "e", status: "completed" as const };
     expect(flat(campaignTree(modules, { keep: lessonDone }, NO_MARKS))[2]).toBe("keep/l2: earned Done");
+  });
+
+  it("keeps a mark and its Undo once the mark moved the student's own row past it", () => {
+    // Ava was in lesson 1 when lesson 2 was marked; the Player opened lesson 3 and she went on there.
+    const inL3: CampaignRow = { lessonId: "l3", beatId: "f", status: "in_progress", latestCode: "", updatedAt: "t" };
+    expect(flat(campaignTree(modules, { keep: inL3 }, { "keep/l2": mark }))).toEqual([
+      "keep: open Lesson 3 of 3 · The road",
+      "keep/l1: earned Done",
+      "keep/l2: marked by carter.weska@school.org",
+      "keep/l3: open In progress · part 1 of 2",
+    ]);
+    // A module mark opened the end of the last lesson, and she passed it.
+    const finished = { ...inL3, beatId: "g", status: "completed" as const };
+    expect(flat(campaignTree(modules, { keep: finished }, { keep: mark }))).toEqual([
+      "keep: marked by carter.weska@school.org",
+      "keep/l1: earned Done",
+      "keep/l2: earned Done",
+      "keep/l3: earned Done",
+    ]);
+    // So a bulk mark still skips her: she has it either way.
+    const doc: ProgressDoc = {
+      uid: "ava",
+      displayName: "Ava",
+      email: "ava@school.org",
+      classroomId: "",
+      classroomName: "",
+      joinCode: "",
+      campaign: { keep: inL3 },
+    };
+    const adjustments = { ava: { uid: "ava", campaign: { "keep/l2": mark }, updatedAt: mark.at, updatedBy: mark.by } };
+    const rows = reportRows([doc], units, modules, adjustments);
+    expect(markState({ area: "campaign", key: "keep/l2" }, rows[0], units, modules)).toEqual({ kind: "marked", mark });
+    expect(planBulkMark({ area: "campaign", key: "keep/l2" }, rows, units, modules)).toMatchObject({ entries: [], had: 1 });
   });
 });
 

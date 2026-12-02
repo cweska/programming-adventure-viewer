@@ -111,3 +111,35 @@ export function withoutMarks(
   }
   return next;
 }
+
+/** What didn't save: one mark, one Undo, or a bulk mark that saved `written` of `total` students first. */
+export type MarkFailure = { kind: "mark" } | { kind: "undo" } | { kind: "bulk"; written: number; total: number };
+
+/** Codes for a write the rules (or the sign-in) said no to: trying again won't help until that changes. */
+const REFUSED = new Set(["permission-denied", "unauthenticated"]);
+
+/**
+ * The line the teacher reads when a mark or Undo didn't save. Firestore doesn't fail a write while the internet is
+ * down (it waits, and sends it once the connection is back), so a failure is nearly always the rules saying no: the
+ * account isn't in the admins list, or the rules deployed don't have marks yet.
+ */
+export function markFailureText(error: unknown, failure: MarkFailure): string {
+  const partway = failure.kind === "bulk" && failure.written > 0;
+  const what =
+    failure.kind === "mark"
+      ? "That mark didn't save."
+      : failure.kind === "undo"
+        ? "Undo didn't save."
+        : partway
+          ? `Marked for ${failure.written} of ${failure.total} students, then it stopped.`
+          : "The marks didn't save.";
+  const again = partway ? "press Mark complete… again for the rest" : "try again";
+  const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+  if (REFUSED.has(code)) {
+    return (
+      `${what} This account isn't allowed to save marks. Check that it is in the admins list and that the rules ` +
+      `are deployed (docs/firebase-setup.md, step 6), then ${again}.`
+    );
+  }
+  return `${what} Wait a moment, then ${again}.`;
+}

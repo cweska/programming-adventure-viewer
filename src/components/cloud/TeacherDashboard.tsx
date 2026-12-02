@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type MouseEvent } from "react";
 import type { TeacherMark } from "../../lib/course/marks";
 import type { ProgressUnit } from "../../lib/course/progress";
 import {
@@ -31,6 +31,7 @@ import {
 import {
   adjustmentsByUid,
   entriesWritten,
+  markFailureText,
   teacherMark,
   withMarks,
   withoutMarks,
@@ -39,6 +40,7 @@ import {
   type MarkingTeacher,
 } from "../../lib/cloud/marking";
 import {
+  campaignCell,
   campaignCellText,
   reportCsv,
   reportRows,
@@ -62,6 +64,24 @@ async function fetchMarks(): Promise<Record<string, AdjustmentsDoc> | null> {
   } catch {
     return null;
   }
+}
+
+function subscribeOnline(onChange: () => void): () => void {
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
+  return () => {
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
+  };
+}
+
+/** False while the browser has no internet connection. */
+function useOnline(): boolean {
+  return useSyncExternalStore(
+    subscribeOnline,
+    () => navigator.onLine,
+    () => true,
+  );
 }
 
 type Marking = {
@@ -92,6 +112,15 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
   const [markBusy, setMarkBusy] = useState(false);
   const [markError, setMarkError] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const online = useOnline();
+
+  // A mark on its way is only in this page until Firestore has it: closing the page then would lose it.
+  useEffect(() => {
+    if (!markBusy) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [markBusy]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -106,7 +135,8 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
       setError("Could not load the class. Check that this account is in the admins list, then refresh.");
     }
     const loaded = await marks;
-    if (loaded) setAdjustments(loaded);
+    // Marks that didn't load drop out of the table too, so it matches the note that it shows only the students' work.
+    setAdjustments(loaded ?? {});
     setMarksLoad(loaded ? "ready" : "failed");
     setLoading(false);
   }, [selected]);
@@ -158,8 +188,8 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
     setMarkError("");
     try {
       await addMarks([{ uid, ...target }]);
-    } catch {
-      setMarkError("That mark didn't save. Check the internet connection, then try again.");
+    } catch (problem) {
+      setMarkError(markFailureText(problem, { kind: "mark" }));
     }
   }
 
@@ -171,10 +201,10 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
     setAdjustments((current) => withoutMarks(current, [entry]));
     try {
       await removeMark(uid, target.area, target.key, markingTeacher);
-    } catch {
+    } catch (problem) {
       const loaded = await fetchMarks();
       setAdjustments((current) => loaded ?? withMarks(current, [entry], mark));
-      setMarkError("Undo didn't save. Check the internet connection, then try again.");
+      setMarkError(markFailureText(problem, { kind: "undo" }));
     } finally {
       setMarkBusy(false);
     }
@@ -333,6 +363,11 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
             onMark={addMarks}
           />
         ) : null}
+        {markBusy && !online ? (
+          <p role="status" data-testid="mark-waiting">
+            No internet connection. The marks will finish saving once it is back, so keep this page open until then.
+          </p>
+        ) : null}
         {markError ? (
           <p className="join-error" role="alert" data-testid="mark-error">
             {markError}
@@ -459,10 +494,13 @@ function StudentRow({
             {modules.map((module) => {
               const cell = row.campaign[module.id];
               if (!cell.row) return null;
+              // The student's own place goes with their own save time and code; the marks' place is in the table.
               return (
                 <div key={module.id}>
                   <p>
-                    <strong>{module.title}</strong>: {cell.label}, saved {when(cell.row.updatedAt)}
+                    <strong>{module.title}</strong>: {campaignCell(module, cell.row).label}, saved{" "}
+                    {when(cell.row.updatedAt)}
+                    {cell.marked ? <span className="teacher-muted"> (with marks: {cell.label})</span> : null}
                   </p>
                   <pre className="teacher-code">{cell.row.latestCode || "(no code typed yet)"}</pre>
                 </div>
@@ -688,14 +726,9 @@ function BulkMarkPanel({
         setStatus(`Saving marks… ${done} of ${total}`);
       });
       setStatus(bulkDoneText(entries.length, had));
-    } catch {
+    } catch (problem) {
       setStatus("");
-      setError(
-        written > 0
-          ? `Marked for ${written} of ${entries.length} students, then it stopped. Check the internet connection, ` +
-              "then press Mark complete again for the rest."
-          : "The marks didn't save. Check the internet connection, then try again.",
-      );
+      setError(markFailureText(problem, { kind: "bulk", written, total: entries.length }));
     }
   }
 

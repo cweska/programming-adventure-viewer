@@ -170,8 +170,11 @@ or one task of a lesson) or a campaign module (the whole module or one lesson), 
 
 *Mark complete…* says how many students it will mark, and skips those who already did it or already have it
 marked. After you confirm, it says how it went, for example "Marked for 26 students. 4 already had it." The marks
-go out 20 students at a time. If the internet drops partway, the students marked so far keep their marks, and
-pressing *Mark complete…* again marks only the rest.
+go out 20 students at a time. If the internet drops while marks are saving, they wait and finish saving once the
+connection is back; the Teacher view says so. Keep the page open until it says how it went, because marks that
+haven't saved yet are lost if the page closes. If the class turns a save down (for example, the account isn't in
+the admins list), the students marked so far keep their marks, and pressing *Mark complete…* again marks only the
+rest.
 
 **Undo.** In Intro to Python, Undo gives the student back exactly what they did themselves. In the campaign, Undo
 takes the mark away, but once the student's browser has opened the marked lesson, work the student did after that
