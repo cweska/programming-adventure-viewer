@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  MARK_BATCH_SIZE,
   fromStoredKey,
+  listAdjustments,
   onSchoolDomain,
+  removeMark,
   saveOwnProgress,
+  setMarks,
   signInMessage,
   toStoredKey,
   watchAdjustments,
@@ -17,6 +21,11 @@ const store = vi.hoisted(() => ({
   /** The listener and error handler of the last onSnapshot, so a test can send it a document. */
   snapshot: null as null | { path: string; next: (snap: unknown) => void; error: (error: unknown) => void },
   unsubscribe: vi.fn(),
+  /** Every batch made: what it set, and whether it was committed. `failAt` makes that batch's commit fail. */
+  batches: [] as { sets: [string, unknown, unknown][]; committed: boolean }[],
+  failAt: -1,
+  /** What getDocs gives back for a collection. */
+  docs: [] as { id: string; data: () => unknown }[],
 }));
 const DELETE = "(delete this field)";
 
@@ -35,6 +44,19 @@ vi.mock("firebase/firestore", () => ({
   doc: (_db: unknown, ...path: string[]) => path.join("/"),
   setDoc: store.setDoc,
   deleteField: () => DELETE,
+  collection: (_db: unknown, path: string) => path,
+  getDocs: async (path: string) => ({ docs: path === "adjustments" ? store.docs : [] }),
+  writeBatch: () => {
+    const batch = { sets: [] as [string, unknown, unknown][], committed: false };
+    const index = store.batches.push(batch) - 1;
+    return {
+      set: (path: string, fields: unknown, options: unknown) => batch.sets.push([path, fields, options]),
+      commit: async () => {
+        if (index === store.failAt) throw Object.assign(new Error("denied"), { code: "permission-denied" });
+        batch.committed = true;
+      },
+    };
+  },
   onSnapshot: (path: string, next: (snap: unknown) => void, error: (error: unknown) => void) => {
     store.snapshot = { path, next, error };
     return store.unsubscribe;
@@ -131,5 +153,102 @@ describe("teacher marks", () => {
     expect(errors).toEqual([{ code: "permission-denied" }]);
     stop();
     expect(store.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a teacher's marks", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    store.setDoc.mockClear();
+    store.batches = [];
+    store.failAt = -1;
+    store.docs = [];
+  });
+
+  const teacher = { email: "Carter.Weska@School.org", displayName: "Mr. Weska" };
+  const at = "2026-12-02T15:00:00.000Z";
+  const mark = { at, by: "carter.weska@school.org", byName: "Mr. Weska" };
+
+  it("writes each student's marks in one merge, MARK_BATCH_SIZE students to a batch", async () => {
+    vi.stubGlobal("window", {});
+    const entries = Array.from({ length: 45 }, (_, index) => ({
+      uid: `s${index}`,
+      area: "course" as const,
+      key: "hello-world/first-words",
+    }));
+    entries.push({ uid: "s0", area: "course", key: "hello-world/first-words/say-hello" });
+    const heard: [number, number][] = [];
+    const written = await setMarks(entries, teacher, { at, onBatch: (done, total) => heard.push([done, total]) });
+    expect(written).toEqual(mark);
+    expect(MARK_BATCH_SIZE).toBe(20);
+    expect(store.batches.map((batch) => batch.sets.length)).toEqual([20, 20, 5]);
+    expect(store.batches.every((batch) => batch.committed)).toBe(true);
+    expect(heard).toEqual([
+      [20, 45],
+      [40, 45],
+      [45, 45],
+    ]);
+    const [path, fields, options] = store.batches[0].sets[0];
+    expect(path).toBe("adjustments/s0");
+    expect(options).toEqual({ merge: true });
+    // Only the rules' fields: who it is for, the marks, and which teacher changed it (lower case) when.
+    expect(fields).toEqual({
+      uid: "s0",
+      course: { "hello-world/first-words": mark, "hello-world/first-words/say-hello": mark },
+      updatedAt: at,
+      updatedBy: "carter.weska@school.org",
+    });
+    expect(store.setDoc).not.toHaveBeenCalled();
+  });
+
+  it("puts campaign marks in their own map, and stops at a batch that fails", async () => {
+    vi.stubGlobal("window", {});
+    store.failAt = 1;
+    const entries = Array.from({ length: 30 }, (_, index) => ({
+      uid: `s${index}`,
+      area: "campaign" as const,
+      key: "emberkeep",
+    }));
+    const heard: number[] = [];
+    await expect(setMarks(entries, teacher, { at, onBatch: (done) => heard.push(done) })).rejects.toMatchObject({
+      code: "permission-denied",
+    });
+    expect(heard).toEqual([20]);
+    expect(store.batches.map((batch) => batch.committed)).toEqual([true, false]);
+    expect(store.batches[0].sets[0][1]).toMatchObject({ campaign: { emberkeep: mark } });
+    expect(store.batches[0].sets[0][1]).not.toHaveProperty("course");
+  });
+
+  it("sends nothing when there is nothing to mark", async () => {
+    vi.stubGlobal("window", {});
+    await setMarks([], teacher, { at });
+    expect(store.batches).toEqual([]);
+  });
+
+  it("takes one mark away with deleteField, and leaves the student's own progress alone", async () => {
+    vi.stubGlobal("window", {});
+    await removeMark("uid-ben", "course", "hello-world/first-words/say-hello", teacher);
+    const [[path, fields, options]] = store.setDoc.mock.calls;
+    expect(path).toBe("adjustments/uid-ben");
+    expect(options).toEqual({ merge: true });
+    expect(fields).toMatchObject({
+      uid: "uid-ben",
+      course: { "hello-world/first-words/say-hello": DELETE },
+      updatedBy: "carter.weska@school.org",
+    });
+    expect(Object.keys(fields as object).sort()).toEqual(["course", "uid", "updatedAt", "updatedBy"]);
+  });
+
+  it("lists every student's marks, each under its document's id", async () => {
+    vi.stubGlobal("window", {});
+    const stamp = { updatedAt: at, updatedBy: mark.by };
+    store.docs = [
+      { id: "uid-ava", data: () => ({ uid: "uid-ava", campaign: { "emberkeep/l1": mark }, ...stamp }) },
+      { id: "uid-ben", data: () => ({ uid: "someone-else", course: { "hello-world": mark }, ...stamp }) },
+    ];
+    const docs = await listAdjustments();
+    expect(docs.map((doc) => doc.uid)).toEqual(["uid-ava", "uid-ben"]);
+    expect(docs[0].campaign).toEqual({ "emberkeep/l1": mark });
+    expect(docs[1].course).toEqual({ "hello-world": mark });
   });
 });

@@ -15,6 +15,7 @@ import {
   nextHref,
   parseUnits,
   publishedUnits,
+  teacherUnitOutline,
   unitHref,
   unitOutline,
   unitSummary,
@@ -166,6 +167,15 @@ describe("lookups and links", () => {
     expect(outline.items[0].exercises).toEqual([{ id: "ex-1" }]);
     expect(outline.items[1].exercises).toEqual([]);
     expect(JSON.stringify(outline)).not.toContain("assert");
+  });
+
+  it("gives the Teacher view each lesson task's title, and nothing more", () => {
+    const outline = teacherUnitOutline(hello);
+    expect(outline.items[0].exercises).toEqual([{ id: "ex-1", title: "Ex" }]);
+    // A Quick Check's tasks are an assessment: a teacher never marks them one by one, so they keep the plain outline.
+    expect(outline.items[2].exercises).toEqual(unitOutline(hello).items[2].exercises);
+    expect(JSON.stringify(outline)).not.toContain("assert");
+    expect(JSON.stringify(outline)).not.toContain("x = 1");
   });
 
   it("collects glossary entries from prose and hints, by term or alias, ignoring case", () => {

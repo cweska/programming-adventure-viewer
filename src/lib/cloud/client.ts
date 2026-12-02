@@ -19,6 +19,7 @@ import type { CourseProgress } from "../course/contracts";
 import type { TeacherMark } from "../course/marks";
 import { cloudConfig, normalizeJoinCode, isValidJoinCode, SCHOOL_DOMAIN } from "./config";
 import type { ImportRecords } from "./imports";
+import { inBatches, markWrites, teacherMark, type MarkArea, type MarkEntry, type MarkingTeacher } from "./marking";
 import { summarizeCourse, type CourseSummary } from "./merge";
 
 export type CampaignRow = {
@@ -353,6 +354,15 @@ function fromStoredMarks(value: unknown): Record<string, TeacherMark> | undefine
   );
 }
 
+function toStoredMarks<T>(marks: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(marks).map(([key, mark]) => [toStoredKey(key), mark]));
+}
+
+/** A marks document as the app uses it. Its uid is the document's id, whatever the fields say. */
+function fromStoredDoc(id: string, data: AdjustmentsDoc): AdjustmentsDoc {
+  return { ...data, uid: id, course: fromStoredMarks(data.course), campaign: fromStoredMarks(data.campaign) };
+}
+
 /**
  * Listens to one student's marks: `onDoc` hears the document now and after every change (null while there is none).
  * Each change costs one read. `onError` hears why it stopped (for example, rules that don't have marks yet), and no
@@ -371,9 +381,73 @@ export async function watchAdjustments(
         onDoc(null);
         return;
       }
-      const data = snap.data() as AdjustmentsDoc;
-      onDoc({ ...data, course: fromStoredMarks(data.course), campaign: fromStoredMarks(data.campaign) });
+      onDoc(fromStoredDoc(uid, snap.data() as AdjustmentsDoc));
     },
     onError,
+  );
+}
+
+/** Every student's marks document (teachers only). One read per document. */
+export async function listAdjustments(): Promise<AdjustmentsDoc[]> {
+  const sdk = await firebaseSdk();
+  const snap = await sdk.storeLib.getDocs(sdk.storeLib.collection(sdk.db, "adjustments"));
+  return snap.docs.map((entry) => fromStoredDoc(entry.id, entry.data() as AdjustmentsDoc));
+}
+
+/**
+ * Marks each entry complete for its student, as `teacher`. Each student's marks go in one write that merges into
+ * their document, so marks already there stay. Students go MARK_BATCH_SIZE to a batch, and `onBatch` hears how many
+ * students are done after each one. A batch that fails stops the rest: the batches before it are saved. Resolves to
+ * the mark written.
+ */
+export async function setMarks(
+  entries: readonly MarkEntry[],
+  teacher: MarkingTeacher,
+  options: { at?: string; onBatch?: (written: number, total: number) => void } = {},
+): Promise<TeacherMark> {
+  const at = options.at ?? new Date().toISOString();
+  const mark = teacherMark(teacher, at);
+  const writes = markWrites(entries, mark);
+  if (writes.length === 0) return mark;
+  const sdk = await firebaseSdk();
+  const { doc, writeBatch } = sdk.storeLib;
+  let written = 0;
+  for (const group of inBatches(writes, MARK_BATCH_SIZE)) {
+    const batch = writeBatch(sdk.db);
+    for (const write of group) {
+      batch.set(
+        doc(sdk.db, "adjustments", write.uid),
+        {
+          uid: write.uid,
+          ...(write.course ? { course: toStoredMarks(write.course) } : {}),
+          ...(write.campaign ? { campaign: toStoredMarks(write.campaign) } : {}),
+          updatedAt: at,
+          updatedBy: mark.by,
+        },
+        { merge: true },
+      );
+    }
+    await batch.commit();
+    written += group.length;
+    options.onBatch?.(written, writes.length);
+  }
+  return mark;
+}
+
+/**
+ * Takes one mark away, whichever teacher made it. Only that key goes; the student's own progress (progress/{uid})
+ * is never touched, so what they did themselves is all that is left.
+ */
+export async function removeMark(uid: string, area: MarkArea, key: string, teacher: MarkingTeacher): Promise<void> {
+  const sdk = await firebaseSdk();
+  await sdk.storeLib.setDoc(
+    sdk.storeLib.doc(sdk.db, "adjustments", uid),
+    {
+      uid,
+      [area]: { [toStoredKey(key)]: sdk.storeLib.deleteField() },
+      updatedAt: new Date().toISOString(),
+      updatedBy: teacher.email.trim().toLowerCase(),
+    },
+    { merge: true },
   );
 }

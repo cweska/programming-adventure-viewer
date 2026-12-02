@@ -187,6 +187,28 @@ export function unitOutline(unit: Unit): ProgressUnit {
 }
 
 /**
+ * A unit as the Teacher view needs it: the outline, plus each lesson task's title, so a teacher can mark one task
+ * complete by its name ("Task 2" when it has none). Only the teacher page sends this; students get unitOutline.
+ */
+export function teacherUnitOutline(unit: Unit): ProgressUnit {
+  const outline = unitOutline(unit);
+  return {
+    ...outline,
+    items: outline.items.map((entry, index) => {
+      const item = unit.items[index];
+      if (item.kind !== "lesson") return entry;
+      return {
+        ...entry,
+        exercises: item.exercises.map((exercise, at) => ({
+          id: exercise.id,
+          title: exercise.title.trim() || `Task ${at + 1}`,
+        })),
+      };
+    }),
+  };
+}
+
+/**
  * A Readiness Check skill's "Start here" lesson, resolved: where it is and what the student saw it called, and the
  * skill's own parts in form A as the student saw them ("Question 2 and *Store, then pass it on*").
  */

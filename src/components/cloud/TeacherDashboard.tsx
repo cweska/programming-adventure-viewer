@@ -1,11 +1,51 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import type { TeacherMark } from "../../lib/course/marks";
 import type { ProgressUnit } from "../../lib/course/progress";
-import { createClassroom, listClassrooms, listProgress, type Classroom, type ProgressDoc } from "../../lib/cloud/client";
+import {
+  createClassroom,
+  listAdjustments,
+  listClassrooms,
+  listProgress,
+  removeMark,
+  setMarks,
+  type AdjustmentsDoc,
+  type Classroom,
+  type ProgressDoc,
+} from "../../lib/cloud/client";
 import { cloudEnabled } from "../../lib/cloud/config";
 import { importLines } from "../../lib/cloud/imports";
-import { reportCsv, reportRows, type ModuleOutline, type ReportRow } from "../../lib/cloud/report";
+import {
+  bulkConfirmText,
+  bulkDoneText,
+  bulkPartChoices,
+  bulkTarget,
+  bulkTaskChoices,
+  bulkWhatChoices,
+  markTree,
+  markedByText,
+  planBulkMark,
+  type MarkNode,
+} from "../../lib/cloud/mark-tree";
+import {
+  adjustmentsByUid,
+  entriesWritten,
+  teacherMark,
+  withMarks,
+  withoutMarks,
+  type MarkEntry,
+  type MarkTarget,
+  type MarkingTeacher,
+} from "../../lib/cloud/marking";
+import {
+  campaignCellText,
+  reportCsv,
+  reportRows,
+  unitCellText,
+  type ModuleOutline,
+  type ReportRow,
+} from "../../lib/cloud/report";
 import { useCloud } from "../../lib/cloud/session";
 import { download } from "../../lib/download";
 
@@ -14,6 +54,24 @@ function when(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
+
+/** The marks documents, or null when they can't be read (for example, rules that don't have marks yet). */
+async function fetchMarks(): Promise<Record<string, AdjustmentsDoc> | null> {
+  try {
+    return adjustmentsByUid(await listAdjustments());
+  } catch {
+    return null;
+  }
+}
+
+type Marking = {
+  /** Marks loaded, and this account can write them. */
+  can: boolean;
+  /** A mark or Undo is on its way: one at a time, so a failure can be put right from the class's copy. */
+  busy: boolean;
+  onMark: (uid: string, target: MarkTarget) => void;
+  onUndo: (uid: string, target: MarkTarget, mark: TeacherMark) => void;
+};
 
 export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; modules: ModuleOutline[] }) {
   const cloud = useCloud();
@@ -29,26 +87,114 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
   const [code, setCode] = useState("");
   const [created, setCreated] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const [adjustments, setAdjustments] = useState<Record<string, AdjustmentsDoc>>({});
+  const [marksLoad, setMarksLoad] = useState<"loading" | "ready" | "failed">("loading");
+  const [markBusy, setMarkBusy] = useState(false);
+  const [markError, setMarkError] = useState("");
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError("");
+    // The marks load on their own, so rules that don't have marks yet can't stop the progress table.
+    const marks = fetchMarks();
     try {
       const [rooms, rows] = await Promise.all([listClassrooms(), listProgress(selected)]);
       setClassrooms(rooms);
       setDocs(rows);
     } catch {
       setError("Could not load the class. Check that this account is in the admins list, then refresh.");
-    } finally {
-      setLoading(false);
     }
+    const loaded = await marks;
+    if (loaded) setAdjustments(loaded);
+    setMarksLoad(loaded ? "ready" : "failed");
+    setLoading(false);
   }, [selected]);
 
   useEffect(() => {
     if (teacher) void refresh();
   }, [teacher, refresh]);
 
-  const rows = useMemo(() => reportRows(docs, units, modules), [docs, units, modules]);
+  const rows = useMemo(() => reportRows(docs, units, modules, adjustments), [docs, units, modules, adjustments]);
+  const ticked = useMemo(() => rows.filter((row) => picked.has(row.uid)), [rows, picked]);
+  const allTicked = rows.length > 0 && ticked.length === rows.length;
+
+  const identity = cloud.identity;
+  const markingTeacher: MarkingTeacher | null = identity
+    ? { email: identity.email, displayName: identity.displayName }
+    : null;
+
+  /**
+   * Marks the entries complete: the table shows them at once, then the writes go out in batches. When one fails, the
+   * class's copy is read again to show which went through; if it can't be read, the marks that didn't go are taken
+   * back here.
+   */
+  async function addMarks(entries: MarkEntry[], onBatch?: (written: number, total: number) => void): Promise<void> {
+    if (!markingTeacher || entries.length === 0) return;
+    const at = new Date().toISOString();
+    let written = 0;
+    setMarkBusy(true);
+    setAdjustments((current) => withMarks(current, entries, teacherMark(markingTeacher, at)));
+    try {
+      await setMarks(entries, markingTeacher, {
+        at,
+        onBatch: (done, total) => {
+          written = done;
+          onBatch?.(done, total);
+        },
+      });
+    } catch (problem) {
+      const loaded = await fetchMarks();
+      const saved = new Set(entriesWritten(entries, written));
+      const unsaved = entries.filter((entry) => !saved.has(entry));
+      setAdjustments((current) => loaded ?? withoutMarks(current, unsaved, at));
+      throw problem;
+    } finally {
+      setMarkBusy(false);
+    }
+  }
+
+  async function onMark(uid: string, target: MarkTarget) {
+    setMarkError("");
+    try {
+      await addMarks([{ uid, ...target }]);
+    } catch {
+      setMarkError("That mark didn't save. Check the internet connection, then try again.");
+    }
+  }
+
+  async function onUndo(uid: string, target: MarkTarget, mark: TeacherMark) {
+    if (!markingTeacher) return;
+    setMarkError("");
+    setMarkBusy(true);
+    const entry = { uid, ...target };
+    setAdjustments((current) => withoutMarks(current, [entry]));
+    try {
+      await removeMark(uid, target.area, target.key, markingTeacher);
+    } catch {
+      const loaded = await fetchMarks();
+      setAdjustments((current) => loaded ?? withMarks(current, [entry], mark));
+      setMarkError("Undo didn't save. Check the internet connection, then try again.");
+    } finally {
+      setMarkBusy(false);
+    }
+  }
+
+  const marking: Marking = {
+    can: marksLoad === "ready" && markingTeacher !== null,
+    busy: markBusy,
+    onMark: (uid, target) => void onMark(uid, target),
+    onUndo: (uid, target, mark) => void onUndo(uid, target, mark),
+  };
+
+  function togglePick(uid: string) {
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  }
 
   if (!cloudEnabled) {
     return (
@@ -164,15 +310,48 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
             {error}
           </p>
         ) : null}
+        {marksLoad === "failed" ? (
+          <p className="teacher-muted" data-testid="marks-unavailable">
+            Teacher marks couldn&apos;t load, so the table shows only the students&apos; own work, and marking is off.
+            If the rules were deployed before marks existed, deploy them again (docs/firebase-setup.md, step 6), then
+            press Refresh.
+          </p>
+        ) : null}
         <p className="teacher-muted">
           {rows.length} {rows.length === 1 ? "student" : "students"}. Unit cells show core items done out of the
-          unit&apos;s total. Click a name to see their latest campaign code, and any work they brought in from
-          before they signed in or from a progress file.
+          unit&apos;s total, and how many of those a teacher marked complete. Click a name to mark work complete for
+          that student, and to see their latest campaign code and any work they brought in from before they signed in
+          or from a progress file.
         </p>
+        {marking.can ? (
+          <BulkMarkPanel
+            rows={rows}
+            ticked={ticked}
+            units={units}
+            modules={modules}
+            busy={markBusy}
+            onMark={addMarks}
+          />
+        ) : null}
+        {markError ? (
+          <p className="join-error" role="alert" data-testid="mark-error">
+            {markError}
+          </p>
+        ) : null}
         <div className="teacher-table-wrap">
           <table className="teacher-table" data-testid="teacher-table">
             <thead>
               <tr>
+                <th>
+                  <input
+                    type="checkbox"
+                    data-testid="pick-all"
+                    aria-label="Tick every student shown"
+                    checked={allTicked}
+                    disabled={rows.length === 0}
+                    onChange={() => setPicked(allTicked ? new Set() : new Set(rows.map((row) => row.uid)))}
+                  />
+                </th>
                 <th>Student</th>
                 <th>Class</th>
                 <th>Last active</th>
@@ -193,6 +372,9 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
                   modules={modules}
                   open={open === row.uid}
                   onToggle={() => setOpen(open === row.uid ? null : row.uid)}
+                  picked={picked.has(row.uid)}
+                  onPick={() => togglePick(row.uid)}
+                  marking={marking}
                 />
               ))}
             </tbody>
@@ -209,17 +391,32 @@ function StudentRow({
   modules,
   open,
   onToggle,
+  picked,
+  onPick,
+  marking,
 }: {
   row: ReportRow;
   units: ProgressUnit[];
   modules: ModuleOutline[];
   open: boolean;
   onToggle: () => void;
+  picked: boolean;
+  onPick: () => void;
+  marking: Marking;
 }) {
   const imports = importLines(row.doc.imports);
   return (
     <>
       <tr>
+        <td>
+          <input
+            type="checkbox"
+            data-testid={`pick-${row.uid}`}
+            aria-label={`Tick ${row.name}`}
+            checked={picked}
+            onChange={onPick}
+          />
+        </td>
         <td>
           <button type="button" className="account-quiet" onClick={onToggle} aria-expanded={open}>
             {row.name}
@@ -242,7 +439,7 @@ function StudentRow({
           const tone = cell.complete ? "teacher-cell-done" : cell.started ? "teacher-cell-started" : "teacher-muted";
           return (
             <td key={unit.id} className={tone}>
-              {cell.testedOut ? "Tested out" : `${cell.done}/${cell.total}`}
+              {unitCellText(cell)}
             </td>
           );
         })}
@@ -251,14 +448,14 @@ function StudentRow({
           const tone = cell.state === "done" ? "teacher-cell-done" : cell.state === "started" ? "teacher-cell-started" : "teacher-muted";
           return (
             <td key={module.id} className={tone}>
-              {cell.label}
+              {campaignCellText(cell)}
             </td>
           );
         })}
       </tr>
       {open ? (
         <tr>
-          <td colSpan={3 + units.length + modules.length}>
+          <td className="teacher-detail" colSpan={4 + units.length + modules.length}>
             {modules.map((module) => {
               const cell = row.campaign[module.id];
               if (!cell.row) return null;
@@ -292,9 +489,351 @@ function StudentRow({
                 </ul>
               </div>
             ) : null}
+            <StudentMarks row={row} units={units} modules={modules} marking={marking} />
           </td>
         </tr>
       ) : null}
     </>
+  );
+}
+
+/**
+ * Next to a campaign Undo. Once the student's browser opened the marked lesson, the student may have gone on from it,
+ * and that is their own work now: Undo can't take it back.
+ */
+const CAMPAIGN_UNDO_NOTE = "Undo removes the mark. Work the student did after the mark opened the lesson stays.";
+
+function StudentMarks({
+  row,
+  units,
+  modules,
+  marking,
+}: {
+  row: ReportRow;
+  units: ProgressUnit[];
+  modules: ModuleOutline[];
+  marking: Marking;
+}) {
+  const tree = useMemo(() => markTree(row, units, modules), [row, units, modules]);
+  const line = (node: MarkNode) => (
+    <MarkLine
+      node={node}
+      marking={marking}
+      onMark={(target) => marking.onMark(row.uid, target)}
+      onUndo={(target, mark) => marking.onUndo(row.uid, target, mark)}
+    />
+  );
+  return (
+    <div className="mark-tree" data-testid={`mark-tree-${row.uid}`}>
+      <h3>Mark work complete</h3>
+      <p className="teacher-muted">
+        For work the student did another way, like on paper or with you. A mark counts it as done for them; it never
+        changes what they did themselves, and Undo takes it away. Work they did themselves says Done.
+      </p>
+      <h4>Intro to Python</h4>
+      {tree.course.map((unit) => (
+        <details key={unit.target.key} className="mark-group">
+          <summary>{line(unit)}</summary>
+          <ul className="mark-list">
+            {unit.children.map((item) => (
+              <li key={item.target.key}>
+                {line(item)}
+                {item.children.length > 0 ? (
+                  <ul className="mark-list">
+                    {item.children.map((task) => (
+                      <li key={task.target.key}>{line(task)}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ))}
+      {tree.campaign.length > 0 ? <h4>Campaign</h4> : null}
+      {tree.campaign.map((module) => (
+        <details key={module.target.key} className="mark-group">
+          <summary>{line(module)}</summary>
+          <ul className="mark-list">
+            {module.children.map((lesson) => (
+              <li key={lesson.target.key}>{line(lesson)}</li>
+            ))}
+          </ul>
+        </details>
+      ))}
+    </div>
+  );
+}
+
+function markButtonText(node: MarkNode): string {
+  if (node.level === "unit") return "Mark unit complete";
+  if (node.level === "module") return "Mark module complete";
+  return "Mark complete";
+}
+
+function MarkLine({
+  node,
+  marking,
+  onMark,
+  onUndo,
+}: {
+  node: MarkNode;
+  marking: Marking;
+  onMark: (target: MarkTarget) => void;
+  onUndo: (target: MarkTarget, mark: TeacherMark) => void;
+}) {
+  const { area, key } = node.target;
+  const state = node.state;
+  // The unit and module lines sit in a <summary>: a press on their button must not open or close the list too.
+  const press = (action: () => void) => (event: MouseEvent) => {
+    event.preventDefault();
+    action();
+  };
+  return (
+    <span className="mark-line" data-testid={`mark-line-${area}-${key}`} data-state={state.kind}>
+      <span className="mark-name">
+        {node.label}
+        {node.optional ? <span className="teacher-muted"> (optional)</span> : null}
+      </span>
+      {state.kind === "earned" ? <span className="teacher-cell-done">{state.text}</span> : null}
+      {state.kind === "covered" ? <span className="teacher-cell-started">{state.text}</span> : null}
+      {state.kind === "open" ? <span className="teacher-muted">{state.text}</span> : null}
+      {state.kind === "marked" ? <span className="teacher-cell-started">{markedByText(state.mark)}</span> : null}
+      {state.kind === "open" && marking.can ? (
+        <button
+          type="button"
+          className="account-quiet mark-button"
+          data-testid={`mark-${area}-${key}`}
+          disabled={marking.busy}
+          onClick={press(() => onMark(node.target))}
+        >
+          {markButtonText(node)}
+        </button>
+      ) : null}
+      {state.kind === "marked" && marking.can ? (
+        <>
+          <button
+            type="button"
+            className="account-quiet mark-button"
+            data-testid={`undo-${area}-${key}`}
+            disabled={marking.busy}
+            onClick={press(() => onUndo(node.target, state.mark))}
+          >
+            Undo
+          </button>
+          {area === "campaign" ? <span className="teacher-muted mark-note">{CAMPAIGN_UNDO_NOTE}</span> : null}
+        </>
+      ) : null}
+    </span>
+  );
+}
+
+function BulkMarkPanel({
+  rows,
+  ticked,
+  units,
+  modules,
+  busy,
+  onMark,
+}: {
+  rows: ReportRow[];
+  ticked: ReportRow[];
+  units: ProgressUnit[];
+  modules: ModuleOutline[];
+  busy: boolean;
+  onMark: (entries: MarkEntry[], onBatch: (written: number, total: number) => void) => Promise<void>;
+}) {
+  const [what, setWhat] = useState("");
+  const [part, setPart] = useState("");
+  const [task, setTask] = useState("");
+  const [who, setWho] = useState<"shown" | "ticked">("shown");
+  const [reviewing, setReviewing] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  const whatChoices = useMemo(() => bulkWhatChoices(units, modules), [units, modules]);
+  const partChoices = useMemo(() => bulkPartChoices(what, units, modules), [what, units, modules]);
+  const taskChoices = useMemo(() => bulkTaskChoices(what, part, units), [what, part, units]);
+  const target = useMemo(() => bulkTarget(what, part, task), [what, part, task]);
+  const group = who === "shown" ? rows : ticked;
+  // Worked out again whenever the table changes, so the line the teacher confirms is always the current one.
+  const plan = useMemo(
+    () => (target ? planBulkMark(target, group, units, modules) : null),
+    [target, group, units, modules],
+  );
+
+  function changed() {
+    setReviewing(false);
+    setStatus("");
+    setError("");
+  }
+
+  function review() {
+    changed();
+    if (!plan) return;
+    if (plan.entries.length === 0) setStatus(bulkDoneText(0, plan.had));
+    else setReviewing(true);
+  }
+
+  async function confirm() {
+    if (!plan || plan.entries.length === 0) return;
+    const { entries, had } = plan;
+    setReviewing(false);
+    setError("");
+    let written = 0;
+    setStatus(`Saving marks… 0 of ${entries.length}`);
+    try {
+      await onMark(entries, (done, total) => {
+        written = done;
+        setStatus(`Saving marks… ${done} of ${total}`);
+      });
+      setStatus(bulkDoneText(entries.length, had));
+    } catch {
+      setStatus("");
+      setError(
+        written > 0
+          ? `Marked for ${written} of ${entries.length} students, then it stopped. Check the internet connection, ` +
+              "then press Mark complete again for the rest."
+          : "The marks didn't save. Check the internet connection, then try again.",
+      );
+    }
+  }
+
+  return (
+    <div className="teacher-bulk" data-testid="bulk-mark">
+      <h3>Mark complete for many students</h3>
+      <div className="teacher-tools">
+        <label>
+          What
+          <select
+            data-testid="bulk-what"
+            value={what}
+            onChange={(event) => {
+              setWhat(event.target.value);
+              setPart("");
+              setTask("");
+              changed();
+            }}
+          >
+            <option value="">Pick a unit or module</option>
+            <optgroup label="Intro to Python">
+              {whatChoices.course.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </optgroup>
+            {whatChoices.campaign.length > 0 ? (
+              <optgroup label="Campaign">
+                {whatChoices.campaign.map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+          </select>
+        </label>
+        {partChoices.length > 0 ? (
+          <label>
+            Which part
+            <select
+              data-testid="bulk-part"
+              value={part}
+              onChange={(event) => {
+                setPart(event.target.value);
+                setTask("");
+                changed();
+              }}
+            >
+              {partChoices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {taskChoices.length > 0 ? (
+          <label>
+            Which task
+            <select
+              data-testid="bulk-task"
+              value={task}
+              onChange={(event) => {
+                setTask(event.target.value);
+                changed();
+              }}
+            >
+              {taskChoices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+      </div>
+      <fieldset className="teacher-who">
+        <legend>For</legend>
+        <label>
+          <input
+            type="radio"
+            name="bulk-who"
+            data-testid="bulk-who-shown"
+            checked={who === "shown"}
+            onChange={() => {
+              setWho("shown");
+              changed();
+            }}
+          />
+          Everyone shown ({rows.length})
+        </label>
+        <label>
+          <input
+            type="radio"
+            name="bulk-who"
+            data-testid="bulk-who-ticked"
+            checked={who === "ticked"}
+            onChange={() => {
+              setWho("ticked");
+              changed();
+            }}
+          />
+          Ticked students ({ticked.length})
+        </label>
+      </fieldset>
+      <div className="teacher-tools">
+        <button
+          type="button"
+          data-testid="bulk-review"
+          disabled={!plan || group.length === 0 || busy}
+          onClick={review}
+        >
+          Mark complete…
+        </button>
+      </div>
+      {reviewing && plan && plan.entries.length > 0 ? (
+        <div className="teacher-tools">
+          <p data-testid="bulk-summary">{bulkConfirmText(plan)}</p>
+          <button type="button" data-testid="bulk-confirm" disabled={busy} onClick={() => void confirm()}>
+            Mark for {plan.entries.length} {plan.entries.length === 1 ? "student" : "students"}
+          </button>
+          <button type="button" className="account-quiet" data-testid="bulk-cancel" onClick={changed}>
+            Cancel
+          </button>
+        </div>
+      ) : null}
+      {status ? (
+        <p role="status" data-testid="bulk-status">
+          {status}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="join-error" role="alert" data-testid="bulk-error">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }

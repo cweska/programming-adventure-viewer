@@ -139,3 +139,43 @@ A browser keeps one student's progress.
   set aside for them (not deleted), and the page reloads with the new student's own progress. When the first
   student signs in there again, their set-aside work comes back without a question. Their class copy is newer, so
   it keeps its code and choices; the set-aside work only adds what the class copy is missing.
+
+## Marking work complete
+
+A teacher can count work as done for a student who did it another way (on paper, in class, or before accounts),
+on the **Teacher view** page. A mark only counts the work as done: it never changes what the student did
+themselves, so it never counts as a Quick Check pass or a Readiness Check result, and it can always be taken back.
+
+**For one student.** Click the student's name. Under *Mark work complete* is every unit (open one to see its items,
+and each lesson's tasks), then each campaign module and its lessons. Each line says how it stands:
+
+- **Done** (or *Tested out*): the student did it. There is nothing to mark, and there is no "mark incomplete".
+- **Mark complete** (*Mark unit complete*, *Mark module complete*): not done yet. Marking a whole unit counts its
+  core items, not the optional ones. Marking a campaign lesson counts the lessons before it too, and a whole
+  module counts every lesson in it.
+- **Marked by (teacher) · Dec 2** with **Undo**: a teacher marked it. Any teacher can undo any teacher's mark.
+- Lines that count as done through another mark say so ("Marked with the whole unit", "Marked with a later
+  lesson"). To take those back, undo the mark they name.
+
+The student sees the mark within a few seconds, without reloading: "Marked by your teacher" on the unit page and
+"Marked complete by your teacher" on the item page or in the campaign lesson. In the campaign, a marked lesson
+opens all its parts, or the student moves on to the lesson after it. The progress table counts marks too: a unit
+cell reads `5/10 (2 marked)`, and a campaign cell `Done (marked)`. The CSV download has the same cells.
+
+**For many students.** *Mark complete for many students*, above the table: pick a unit (the whole unit, one item,
+or one task of a lesson) or a campaign module (the whole module or one lesson), then who:
+
+- *Everyone shown*: every student in the class picked in *Show*.
+- *Ticked students*: the students ticked in the table's first column (the box at the top ticks everyone shown).
+
+*Mark complete…* says how many students it will mark, and skips those who already did it or already have it
+marked. After you confirm, it says how it went, for example "Marked for 26 students. 4 already had it." The marks
+go out 20 students at a time. If the internet drops partway, the students marked so far keep their marks, and
+pressing *Mark complete…* again marks only the rest.
+
+**Undo.** In Intro to Python, Undo gives the student back exactly what they did themselves. In the campaign, Undo
+takes the mark away, but once the student's browser has opened the marked lesson, work the student did after that
+stays theirs (for example, if they went on to the next lesson and finished parts of it).
+
+Marks need the rules from step 6 deployed. Until they are, the Teacher view says the marks couldn't load, the table
+shows only the students' own work, and marking is off.

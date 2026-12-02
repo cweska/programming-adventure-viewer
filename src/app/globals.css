@@ -1841,3 +1841,90 @@ button.account-quiet {
   font-size: 0.85rem;
   white-space: pre-wrap;
 }
+
+/* Teacher view: the open row, marking one student's work, and marking for many */
+.teacher-table td.teacher-detail {
+  white-space: normal;
+}
+
+.mark-tree h3,
+.mark-tree h4 {
+  margin: 14px 0 6px;
+}
+
+.mark-group {
+  margin: 4px 0;
+}
+
+.mark-group summary {
+  cursor: pointer;
+}
+
+.mark-list {
+  margin: 4px 0;
+  padding-left: 22px;
+  list-style: none;
+}
+
+.mark-list li {
+  margin: 3px 0;
+}
+
+.mark-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.mark-name {
+  font-weight: 500;
+}
+
+button.mark-button {
+  padding: 2px 8px;
+  font-size: 0.85rem;
+}
+
+.mark-note {
+  font-size: 0.85rem;
+}
+
+.teacher-bulk {
+  padding: 10px 12px;
+  border: 1px solid var(--metal-deep);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.teacher-bulk h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.teacher-bulk p {
+  margin: 0;
+}
+
+.teacher-who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.teacher-who legend {
+  padding: 0;
+  margin-bottom: 4px;
+  color: var(--metal);
+  font-size: 0.92rem;
+}
+
+.teacher-who label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

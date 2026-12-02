@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { TeacherDashboard } from "../../components/cloud/TeacherDashboard";
-import { publishedUnits, unitOutline } from "../../lib/course/registry";
-import { studentModules } from "../../lib/lesson/modules";
+import { publishedUnits, teacherUnitOutline } from "../../lib/course/registry";
+import { campaignOutline } from "../../lib/lesson/modules";
 
 export const metadata: Metadata = {
   title: "Teacher view · Emberkeep",
@@ -9,14 +9,9 @@ export const metadata: Metadata = {
 };
 
 export default function TeacherPage() {
-  // Outlines only (titles, item kinds, exercise ids), so the page never ships lesson content or solutions.
-  const units = publishedUnits().map(unitOutline);
-  const modules = studentModules().map((module) => ({
-    id: module.id,
-    title: module.title,
-    lessons: module.lessons
-      .filter((lesson) => lesson.published)
-      .map((lesson) => ({ id: lesson.id, title: lesson.title, parts: lesson.beats.length })),
-  }));
+  // Outlines only (titles, item kinds, task ids and titles, part ids), so the page never ships lesson content or
+  // solutions. The task titles let a teacher mark one task of a lesson complete by its name.
+  const units = publishedUnits().map(teacherUnitOutline);
+  const modules = campaignOutline();
   return <TeacherDashboard units={units} modules={modules} />;
 }
