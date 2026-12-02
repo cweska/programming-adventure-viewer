@@ -4,14 +4,13 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { ItemPageProps } from "../../lib/course/contracts";
 import type { CourseProgress } from "../../lib/course/contracts";
-import { getCourseMarks, itemMark, taskMark, useCourseMarks, type CourseMarks } from "../../lib/course/marks";
-import { getCourseProgress, markTestedOut, quickCheckQuestions, useCourseProgress } from "../../lib/course/progress";
+import { getCourseMarks, itemMark, markedById, NO_MARKS, useCourseMarks, type CourseMarks } from "../../lib/course/marks";
+import { getCourseProgress, markTestedOut, quickCheckQuestions, taskRow, useCourseProgress } from "../../lib/course/progress";
 import {
   afterPart1,
-  part1Answered,
   part1Missed,
   part1Missing,
-  part1Tried,
+  part1Shown,
   readinessPlan,
   readinessQuestions,
   requiredTasksDone,
@@ -80,14 +79,17 @@ function readinessRule(unit: ItemPageProps["unit"], plan: ReadinessPlan, formId:
   return `This re-check is practice. Pass ${all}${questions}. It does not change your Readiness result.`;
 }
 
-/** Where a readiness form's Continue goes, and what its end says (the required form: Mar'tu's notes after a miss). */
-function readinessFinish(
+/**
+ * Where a readiness form's Continue goes, and what its end says (the required form: Mar'tu's notes after a miss).
+ * `marked` is the teacher's marks (readiness.ts part1Shown): the end never asks for what the teacher marked.
+ */
+export function readinessFinish(
   unit: ItemPageProps["unit"],
   plan: ReadinessPlan,
   formId: string,
   progress: CourseProgress,
   allDone: boolean,
-  formMarked = false,
+  marked: (id: string) => boolean = () => false,
 ): { complete: boolean; text: string; href: string; label: string; questionsHref?: string } {
   const unitPage = unitHref(unit.id);
   if (formId !== plan.required) {
@@ -109,19 +111,24 @@ function readinessFinish(
       label: "Back to the unit",
     };
   }
-  const next = afterPart1(unit.id, unit.items, plan, progress);
+  const next = afterPart1(unit.id, unit.items, plan, progress, marked);
   const href = next ? itemHref(unit.id, next) : unitPage;
   const questions = readinessQuestions(unit.id, unit.items, plan, progress);
   const quizId = plan.questions[plan.required];
-  const answered = part1Answered(unit.id, plan, progress);
+  const questionsMarked = quizId !== undefined && marked(quizId);
+  const part1 = part1Shown(unit.id, unit.items, plan, progress, marked);
+  const answered = part1.answered;
   if (!part1Missed(unit.id, unit.items, plan, progress)) {
     return { complete: true, text: "Part 1 is done. Next: the mini-boss.", href, label: "Continue" };
   }
   // The teacher counts Part 1 A as done: on to the mini-boss, not to Mar'tu's notes about what was missed.
-  if (formMarked) {
-    const boss = plan.miniBoss ? itemHref(unit.id, plan.miniBoss) : unitPage;
-    const text = "Your teacher marked Part 1 A complete. Next: the mini-boss.";
-    return { complete: true, text, href: boss, label: "Continue" };
+  if (marked(plan.required)) {
+    return { complete: true, text: "Your teacher marked Part 1 A complete. Next: the mini-boss.", href, label: "Continue" };
+  }
+  // Every task passed, and the teacher counts the questions: nothing is missed either.
+  if (!part1.missed) {
+    const text = "Every task is done, and your teacher marked the questions complete. Next: the mini-boss.";
+    return { complete: true, text, href, label: "Continue" };
   }
   if (requiredTasksDone(unit.id, unit.items, plan, progress) && !answered && quizId) {
     return {
@@ -132,8 +139,8 @@ function readinessFinish(
       questionsHref: itemHref(unit.id, quizId),
     };
   }
-  if (part1Tried(unit.id, unit.items, plan, progress)) {
-    const short = questions && !questions.met ? ` Part 1 needs ${questionsNeeded(questions.needed, questions.total)} questions right, and ${questions.right} are right so far.` : "";
+  if (part1.tried) {
+    const short = questions && !questions.met && !questionsMarked ? ` Part 1 needs ${questionsNeeded(questions.needed, questions.total)} questions right, and ${questions.right} are right so far.` : "";
     return {
       complete: false,
       text: `You tried all of Part 1. Some of it is not ✓ yet.${short} Mar'tu's notes show where to look again.`,
@@ -142,7 +149,7 @@ function readinessFinish(
     };
   }
   // Part 1 A is not tried yet: say what is missing (a task skipped without a Run, or the questions), never only "skip it".
-  const missing = part1Missing(unit.id, unit.items, plan, progress);
+  const missing = part1Missing(unit.id, unit.items, plan, progress, marked);
   if (missing) {
     const onlyQuestions = !answered && quizId !== undefined && untriedTasks(unit.id, unit.items, plan, progress).length === 0;
     return {
@@ -217,31 +224,30 @@ function ExerciseRow({
   const ids = exercises.map((exercise) => exercise.id);
   const keys = exercises.map((exercise) => exerciseKey(unit.id, item.id, exercise.id));
   // Tasks the teacher marked show as done (marks.ts). Not an article's try-it: the mark there is the article's.
-  const markedAt = (from: CourseMarks) => (at: number) =>
-    !embedded && taskMark(from, unit.id, item, ids[at]) !== undefined;
+  const rowMarks = (from: CourseMarks) => (embedded ? NO_MARKS : from);
   // Part 1 A of a readiness unit opens at the first task not tried yet (a task skipped without a Run), then at the first
   // one not done: Next up sends the student back here for exactly that task. Once marked, nothing is missing there.
   const requiredForm = mode === "testout" && readinessPlan(unit.items)?.required === item.id;
   const formMarked = requiredForm && itemMark(marks, unit.id, item) !== undefined;
   const [index, go] = useHashIndex(ids, () => {
-    const saved = getCourseProgress().exercises;
+    const saved = getCourseProgress();
     const marksNow = getCourseMarks();
-    const marked = markedAt(marksNow);
     const markedForm = requiredForm && itemMark(marksNow, unit.id, item) !== undefined;
-    const untried = requiredForm && !markedForm ? keys.findIndex((key) => !taskAttempted(saved[key])) : -1;
-    if (untried >= 0 && keys.some((key) => taskAttempted(saved[key]))) return untried;
-    const open = keys.findIndex((key, at) => saved[key]?.done !== true && !marked(at));
+    const untried = requiredForm && !markedForm ? keys.findIndex((key) => !taskAttempted(saved.exercises[key])) : -1;
+    if (untried >= 0 && keys.some((key) => taskAttempted(saved.exercises[key]))) return untried;
+    const open = taskRow(unit.id, item, unit.items, saved, rowMarks(marksNow)).shown.findIndex((flag) => !flag);
     return open < 0 ? 0 : open;
   });
   const topRef = useRef<HTMLParagraphElement>(null);
   const moved = useRef(false);
-  // What the student did themselves. Only this decides what is saved (a passed Quick Check below): never a mark.
-  const doneFlags = keys.map((key) => progress.exercises[key]?.done === true);
+  // `done`: what the student did themselves. Only this decides what is saved (a passed Quick Check below), never a
+  // mark. `shown`: their own work and what the teacher marked, for what they see.
+  const row = taskRow(unit.id, item, unit.items, progress, rowMarks(marks));
+  const doneFlags = row.done;
   const allDone = doneFlags.every(Boolean);
-  // What the student sees: their own work, and what the teacher marked.
-  const isMarked = markedAt(marks);
-  const shownDone = doneFlags.map((flag, at) => flag || isMarked(at));
+  const shownDone = row.shown;
   const allShownDone = shownDone.every(Boolean);
+  const markedOnly = (at: number) => shownDone[at] === true && doneFlags[at] !== true;
   const current = exercises[index] ?? exercises[0];
   const currentDone = shownDone[index] === true;
   const last = index === exercises.length - 1;
@@ -251,11 +257,14 @@ function ExerciseRow({
   // A form that needs its questions too (questionsToPass): the tasks alone do not pass it.
   const form = mode === "testout" ? unit.items.find((entry) => entry.id === item.id) : undefined;
   const questions = form ? quickCheckQuestions(unit.id, form, unit.items, progress) : null;
-  const passed = allDone && (questions === null || questions.met);
+  const passed = row.passed;
   const readiness =
-    plan && mode === "testout" ? readinessFinish(unit, plan, item.id, progress, allDone, formMarked) : null;
+    plan && mode === "testout"
+      ? readinessFinish(unit, plan, item.id, progress, allDone, markedById(marks, unit.id, unit.items))
+      : null;
 
-  // A Quick Check passed in full marks the unit as tested out (never in a readiness unit). Earned work only.
+  // A Quick Check passed in full marks the unit as tested out (never in a readiness unit). Earned work only: `passed`
+  // is taskRow's, which reads the student's own tasks (progress.test.ts checks a marked form never passes).
   useEffect(() => {
     if (mode === "testout" && plan === null && passed && !testedOut) markTestedOut(unit.id);
   }, [mode, plan, passed, testedOut, unit.id]);
@@ -295,6 +304,8 @@ function ExerciseRow({
           {exercises.map((exercise, at) => {
             const isCurrent = at === index;
             const isDone = shownDone[at];
+            // Said apart from the student's own ✓, so a screen reader never says they did what the teacher marked.
+            const state = doneFlags[at] ? ", done" : markedOnly(at) ? ", marked complete by your teacher" : "";
             return (
               <li key={exercise.id}>
                 <a
@@ -302,8 +313,8 @@ function ExerciseRow({
                   className={`ex-dot${isCurrent ? " is-current" : ""}${isDone ? " is-done" : ""}`}
                   data-testid={`exercise-dot-${at + 1}`}
                   aria-current={isCurrent ? "step" : undefined}
-                  aria-label={`${noun} ${at + 1}: ${plainText(exercise.title)}${isDone ? ", done" : ""}`}
-                  title={plainText(exercise.title)}
+                  aria-label={`${noun} ${at + 1}: ${plainText(exercise.title)}${state}`}
+                  title={`${plainText(exercise.title)}${markedOnly(at) ? " (marked complete by your teacher)" : ""}`}
                   onClick={(event) => {
                     event.preventDefault();
                     goTo(at);
@@ -328,7 +339,7 @@ function ExerciseRow({
         settings={settings}
         mode={mode}
         next={next}
-        marked={isMarked(index)}
+        marked={markedOnly(index)}
       />
 
       <div className="ex-nav" data-testid="exercise-nav">
@@ -358,7 +369,11 @@ function ExerciseRow({
       ) : !embedded ? (
         <ItemFinish
           complete={mode === "testout" ? passed || testedOut : allShownDone}
-          marked={mode !== "testout" && !allDone && allShownDone}
+          marked={
+            mode !== "testout" && !allDone && allShownDone
+              ? { own: doneFlags.filter(Boolean).length, total: doneFlags.length }
+              : undefined
+          }
           mode={mode}
           nextHref={nextHref}
           unitHrefValue={unitHref(unit.id)}
@@ -391,7 +406,7 @@ function ReadinessFinish({ complete, text, href, label }: { complete: boolean; t
 
 function ItemFinish({
   complete,
-  marked = false,
+  marked,
   mode,
   nextHref,
   unitHrefValue,
@@ -399,8 +414,11 @@ function ItemFinish({
   questions = null,
 }: {
   complete: boolean;
-  /** Complete only because the teacher marked it (not a Quick Check: that is the student's own pass). */
-  marked?: boolean;
+  /**
+   * Complete only because the teacher marked it (not a Quick Check: that is the student's own pass): how many of its
+   * `total` tasks the student did themselves (`own`). The teacher marked the rest.
+   */
+  marked?: { own: number; total: number };
   mode: PlayerMode;
   nextHref: string;
   unitHrefValue: string;
@@ -448,8 +466,16 @@ function ItemFinish({
   return (
     <div className="item-footer ex-finish" id="item-finish" tabIndex={-1} data-testid="item-finish">
       {complete && marked ? (
-        <p className="ex-finish-text" data-testid="item-marked-complete" role="status">
-          <span aria-hidden="true">✓</span> <strong>Your teacher marked this {what} complete.</strong>
+        <p className="ex-finish-text" data-testid="item-marked-complete" data-own={marked.own} role="status">
+          <span aria-hidden="true">✓</span>{" "}
+          {marked.own > 0 ? (
+            <>
+              <strong>This {what} is complete.</strong> You did {marked.own} of the {marked.total} exercises. Your
+              teacher marked the rest.
+            </>
+          ) : (
+            <strong>Your teacher marked this {what} complete.</strong>
+          )}
         </p>
       ) : complete ? (
         <p className="ex-finish-text" data-testid="item-complete" role="status">
@@ -557,7 +583,7 @@ function SinglePlayable({ props, item }: { props: ItemPageProps; item: ProjectIt
       ) : (
         <ItemFinish
           complete={done || marked}
-          marked={marked}
+          marked={marked ? { own: 0, total: 1 } : undefined}
           mode={mode}
           nextHref={nextHref}
           unitHrefValue={unitHref(unit.id)}

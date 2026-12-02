@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { itemMark, useCourseMarks } from "../../lib/course/marks";
+import { markedById, useCourseMarks } from "../../lib/course/marks";
 import {
   coursePreset,
   itemStatus,
@@ -148,11 +148,11 @@ export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPage
   const light = coursePreset(progress.settings) === "short";
   const skills = READINESS_ITEMS[unit.id];
   // Under the first locked row: what Part 1 A still needs (a task skipped without a Run is named), never a bare lock.
-  // Not once the teacher marked Part 1 A complete: it needs nothing more. (Forms B and C stay locked: practice.)
+  // Never what the teacher marked complete: a marked Part 1 A needs nothing more, marked questions aren't asked for.
+  // (Forms B and C stay locked until the student's own Part 1 A and the notes: they are practice.)
   const firstLocked = plan ? items.find((item) => rowState(item) === "locked")?.id : undefined;
-  const required = plan ? unit.items.find((item) => item.id === plan.required) : undefined;
-  const requiredMarked = required !== undefined && itemMark(marks, unit.id, required) !== undefined;
-  const lockWhy = plan && firstLocked && !requiredMarked ? lockReason(unit.id, unit.items, plan, progress) : null;
+  const teacherMarked = markedById(marks, unit.id, unit.items);
+  const lockWhy = plan && firstLocked ? lockReason(unit.id, unit.items, plan, progress, teacherMarked) : null;
 
   return (
     <main className="course-page" data-testid="unit-page" data-unit={unit.id}>

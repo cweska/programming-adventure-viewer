@@ -212,15 +212,27 @@ export function joinAnd(parts: readonly string[]): string {
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
+/** No teacher marks: what readiness.ts's `marked` arguments are without them. */
+const NOTHING_MARKED = () => false;
+
 /**
  * What Part 1 A still needs before it counts as tried, in words a student can act on: the tasks not run yet (named
  * when there are three or fewer, once Part 1 A was begun) and the questions. Null when nothing is missing, or when the
- * list would only be "almost everything" (a fresh start needs no list).
+ * list would only be "almost everything" (a fresh start needs no list). With `marked` (the teacher's marks, as in
+ * part1Shown), a marked Part 1 A needs nothing, and marked questions are not asked for.
  */
-export function part1Missing(unitId: string, items: readonly ProgressItem[], plan: ReadinessPlan, progress: CourseProgress): string | null {
+export function part1Missing(
+  unitId: string,
+  items: readonly ProgressItem[],
+  plan: ReadinessPlan,
+  progress: CourseProgress,
+  marked: (id: string) => boolean = NOTHING_MARKED,
+): string | null {
+  if (marked(plan.required)) return null;
   const untried = untriedTasks(unitId, items, plan, progress);
   const size = find(items, plan.required)?.exercises?.length ?? 0;
-  const answered = part1Answered(unitId, plan, progress);
+  const quiz = plan.questions[plan.required];
+  const answered = part1Answered(unitId, plan, progress) || (quiz !== undefined && marked(quiz));
   if (untried.length > 3 || untried.length === size) return null;
   const parts: string[] = [];
   if (untried.length > 0) {
@@ -232,10 +244,19 @@ export function part1Missing(unitId: string, items: readonly ProgressItem[], pla
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
-/** Why forms B and C are still locked (part1Missing), or null when only the notes are missing, or nothing is. */
-export function lockReason(unitId: string, items: readonly ProgressItem[], plan: ReadinessPlan, progress: CourseProgress): string | null {
+/**
+ * Why forms B and C are still locked (part1Missing), or null when only the notes are missing, or nothing is. The lock
+ * itself is the student's own (formsUnlocked); `marked` only keeps the reason from asking for what the teacher marked.
+ */
+export function lockReason(
+  unitId: string,
+  items: readonly ProgressItem[],
+  plan: ReadinessPlan,
+  progress: CourseProgress,
+  marked: (id: string) => boolean = NOTHING_MARKED,
+): string | null {
   if (formsUnlocked(unitId, items, plan, progress)) return null;
-  return part1Missing(unitId, items, plan, progress);
+  return part1Missing(unitId, items, plan, progress, marked);
 }
 
 /** Every task position of Part 1 passed, in form A or a twin. */
@@ -267,6 +288,36 @@ export function readinessQuestions(
 export function part1Missed(unitId: string, items: readonly ProgressItem[], plan: ReadinessPlan, progress: CourseProgress): boolean {
   const questions = readinessQuestions(unitId, items, plan, progress);
   return !requiredTasksDone(unitId, items, plan, progress) || (questions !== null && !questions.met);
+}
+
+/**
+ * Part 1 A as the student sees it once the teacher's marks are in (`marked`: does the teacher count this item as
+ * done, marks.ts itemMark). A marked form needs no try and has nothing missed; marked questions count as answered
+ * and passed. For "Next up" and the end of the form's page only: the result, the locks and the Readiness date read
+ * the student's own work (part1Tried, part1Missed, formsUnlocked).
+ */
+export function part1Shown(
+  unitId: string,
+  items: readonly ProgressItem[],
+  plan: ReadinessPlan,
+  progress: CourseProgress,
+  marked: (id: string) => boolean = NOTHING_MARKED,
+): { answered: boolean; tried: boolean; missed: boolean } {
+  if (marked(plan.required)) return { answered: true, tried: true, missed: false };
+  const quiz = plan.questions[plan.required];
+  if (quiz === undefined || !marked(quiz)) {
+    return {
+      answered: part1Answered(unitId, plan, progress),
+      tried: part1Tried(unitId, items, plan, progress),
+      missed: part1Missed(unitId, items, plan, progress),
+    };
+  }
+  const tasks = find(items, plan.required)?.exercises ?? [];
+  return {
+    answered: true,
+    tried: tasks.length > 0 && untriedTasks(unitId, items, plan, progress).length === 0,
+    missed: !requiredTasksDone(unitId, items, plan, progress),
+  };
 }
 
 /** The parallel forms open once Part 1 A was tried and Mar'tu's notes were opened. */
@@ -325,8 +376,9 @@ export function readinessStatus(
 
 /**
  * "Next up" in a readiness unit (teacher site request 1.5): the intro, the questions, the tasks, Mar'tu's notes when
- * something was missed, the mini-boss, the explain question. `statusOf` is the item's readiness status. `marked` says
- * whether the teacher marked an item done (marks.ts): a marked Part 1 A needs no try and has nothing missed.
+ * something was missed, the mini-boss, the explain question. `statusOf` is the item's readiness status, marks
+ * included. `marked` says whether the teacher marked an item done (marks.ts): Part 1 A then reads as part1Shown says,
+ * and Mar'tu's notes count as read once marked, so Next up never sits on a row that shows Done.
  */
 export function readinessNextUp<T extends ProgressItem>(
   unitId: string,
@@ -334,7 +386,7 @@ export function readinessNextUp<T extends ProgressItem>(
   plan: ReadinessPlan,
   progress: CourseProgress,
   statusOf: (item: T) => ItemStatus,
-  marked: (id: string) => boolean = () => false,
+  marked: (id: string) => boolean = NOTHING_MARKED,
 ): T | undefined {
   const item = (id: string | undefined) => (id === undefined ? undefined : items.find((entry) => entry.id === id));
   const open = (id: string | undefined) => {
@@ -343,23 +395,34 @@ export function readinessNextUp<T extends ProgressItem>(
   };
   const intro = open(plan.intro);
   if (intro) return intro;
-  const formMarked = marked(plan.required);
   // The questions are done once answered (a quiz's status), or marked.
   const questions = open(plan.questions[plan.required]);
   if (questions) return questions;
-  if (!formMarked && !part1Tried(unitId, items, plan, progress)) return item(plan.required);
-  const missed = !formMarked && part1Missed(unitId, items, plan, progress);
-  if (missed && plan.review && progress.read[key(unitId, plan.review)] !== true) return item(plan.review);
+  const part1 = part1Shown(unitId, items, plan, progress, marked);
+  if (!part1.tried) return item(plan.required);
+  // Mar'tu's notes are done once read (an article's status), or marked.
+  const review = part1.missed ? open(plan.review) : undefined;
+  if (review) return review;
   const boss = open(plan.miniBoss);
   if (boss) return boss;
   const explain = open(plan.explain);
   if (explain) return explain;
-  return missed ? (item(plan.review) ?? item(plan.required)) : undefined;
+  return part1.missed ? (item(plan.review) ?? item(plan.required)) : undefined;
 }
 
-/** Where Continue goes after Part 1 A: Mar'tu's notes when something was missed, otherwise the mini-boss. */
-export function afterPart1(unitId: string, items: readonly ProgressItem[], plan: ReadinessPlan, progress: CourseProgress): string | undefined {
-  return part1Missed(unitId, items, plan, progress) ? (plan.review ?? plan.miniBoss) : (plan.miniBoss ?? plan.review);
+/**
+ * Where Continue goes after Part 1 A: Mar'tu's notes when something was missed, otherwise the mini-boss. With
+ * `marked`, what the teacher marked is not missed (part1Shown).
+ */
+export function afterPart1(
+  unitId: string,
+  items: readonly ProgressItem[],
+  plan: ReadinessPlan,
+  progress: CourseProgress,
+  marked: (id: string) => boolean = NOTHING_MARKED,
+): string | undefined {
+  const missed = part1Shown(unitId, items, plan, progress, marked).missed;
+  return missed ? (plan.review ?? plan.miniBoss) : (plan.miniBoss ?? plan.review);
 }
 
 /** The questions a retake draws: the next parallel form's (A, then B, then C, then A again). */

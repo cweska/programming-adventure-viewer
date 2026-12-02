@@ -325,6 +325,13 @@ export async function listProgress(classroomId: string | "all" | "none"): Promis
 /* ------------------------------------------------------------------------------------------------ */
 
 /**
+ * How many students' marks bulk marking writes in one batch. Each write's rules read the teacher list, and a batch
+ * may make 20 such reads. The rules tests (firebase/rules-test, "a teacher marks 40 students in one batch") passed
+ * with 40, so this is half of that, and still safe if every write reads the list again.
+ */
+export const MARK_BATCH_SIZE = 20;
+
+/**
  * A mark's key as Firestore stores it inside the `course` or `campaign` map. The rules tests show a key with "/" in
  * it can be written with setDoc(..., {merge: true}) and removed with deleteField(), so it is stored as it is. (Never
  * as a dotted field path in updateDoc: the SDK refuses "/" there.) If that ever changes, this pair is the one place

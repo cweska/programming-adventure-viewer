@@ -22,7 +22,7 @@ import type {
   QuizProgress,
   ReadinessProgress,
 } from "./contracts";
-import { itemMark, markPath, NO_MARKS, type CourseMarks } from "./marks";
+import { itemMark, markedById, markPath, NO_MARKS, taskMark, type CourseMarks } from "./marks";
 import { readinessNextUp, readinessPlan, readinessStatus, type ReadinessPlan } from "./readiness";
 import type { Item } from "./schema";
 
@@ -802,7 +802,8 @@ function rawStatus(
  * An item's status. A core item in a unit the student tested out of reads "tested-out" (unless they did it
  * anyway, then "done"). With the unit's items, a readiness unit (one that holds a required test-out) never reads
  * "tested-out", and its required form is done when every task passed, in that form or a twin (readiness.ts).
- * With `marks`, an item the teacher marked (itemMark), or a lesson whose every task is done or marked, reads "done".
+ * With `marks`, an item the teacher marked (itemMark), or a lesson whose every task is done or marked, reads "done",
+ * unless the student's own status is already "done" or "tested-out": what they earned is what the row says.
  */
 export function itemStatus(
   unitId: string,
@@ -811,14 +812,16 @@ export function itemStatus(
   unitItems?: readonly ProgressItem[],
   marks: CourseMarks = NO_MARKS,
 ): ItemStatus {
-  if (itemMark(marks, unitId, item)) return "done";
   const plan = unitItems ? readinessPlan(unitItems) : null;
   if (plan && unitItems) {
-    return readinessStatus(unitId, unitItems, plan, item, progress, rawStatus(unitId, item, progress, marks));
+    const status = readinessStatus(unitId, unitItems, plan, item, progress, rawStatus(unitId, item, progress, marks));
+    return status !== "done" && itemMark(marks, unitId, item) ? "done" : status;
   }
-  const status = rawStatus(unitId, item, progress, marks);
-  if (status !== "done" && progress.testedOut[unitId] && !item.optional && item.kind !== "testout") return "tested-out";
-  return status;
+  // The tested-out check reads the student's own work: a task mark never turns "tested-out" into "done".
+  const earned = rawStatus(unitId, item, progress);
+  if (earned !== "done" && progress.testedOut[unitId] && !item.optional && item.kind !== "testout") return "tested-out";
+  if (earned === "done" || itemMark(marks, unitId, item)) return "done";
+  return marks === NO_MARKS ? earned : rawStatus(unitId, item, progress, marks);
 }
 
 /** The readiness plan of a unit's items, or null for every other unit (readiness.ts). */
@@ -852,6 +855,35 @@ export function quickCheckPassed(unitId: string, form: ProgressItem, items: read
   if (form.kind !== "testout" || !exercisesStatus(unitId, form, progress).done) return false;
   const questions = quickCheckQuestions(unitId, form, items, progress);
   return questions === null || questions.met;
+}
+
+/** One page of tasks, task by task (taskRow). */
+export type TaskRow = {
+  /** Each task done by the student. */
+  done: boolean[];
+  /** Each task as the student sees it: done, or marked by the teacher (taskMark). */
+  shown: boolean[];
+  /** A Quick Check form passed by the student's own work (quickCheckPassed). Never because of a mark. */
+  passed: boolean;
+};
+
+/**
+ * A page of tasks (a lesson's exercises, or a form's tasks), for its player: `shown` is for the dots, Next and the
+ * end of the page. `passed` decides what is saved (the player marks the unit tested out), so it reads the student's
+ * own tasks only. A mark saved into their progress would come back at every sign-in, and Undo couldn't take it away.
+ */
+export function taskRow(
+  unitId: string,
+  item: ProgressItem,
+  items: readonly ProgressItem[],
+  progress: CourseProgress,
+  marks: CourseMarks = NO_MARKS,
+): TaskRow {
+  const ids = (item.exercises ?? []).map((exercise) => exercise.id);
+  const done = ids.map((id) => progress.exercises[`${unitId}/${item.id}/${id}`]?.done === true);
+  const shown = ids.map((id, at) => done[at] || taskMark(marks, unitId, item, id) !== undefined);
+  const form = item.kind === "testout" ? items.find((entry) => entry.id === item.id) : undefined;
+  return { done, shown, passed: form !== undefined && quickCheckPassed(unitId, form, items, progress) };
 }
 
 export type UnitProgress = {
@@ -947,12 +979,8 @@ export function nextUpItem<T extends ProgressItem>(
 ): T | undefined {
   const plan = readinessPlan(items);
   if (plan) {
-    const marked = (id: string) => {
-      const found = items.find((item) => item.id === id);
-      return found !== undefined && itemMark(marks, unitId, found) !== undefined;
-    };
     const statusOf = (item: T) => itemStatus(unitId, item, progress, items, marks);
-    return readinessNextUp(unitId, items, plan, progress, statusOf, marked);
+    return readinessNextUp(unitId, items, plan, progress, statusOf, markedById(marks, unitId, items));
   }
   if (progress.testedOut[unitId]) return undefined;
   return items.find(

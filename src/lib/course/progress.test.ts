@@ -13,6 +13,7 @@ import {
   quickCheckPassed,
   quickCheckQuestions,
   saveProgress,
+  taskRow,
   unitProgress,
   withExercise,
   withQuiz,
@@ -508,12 +509,42 @@ describe("teacher marks", () => {
   });
 
   it("never counts as passing a Quick Check, so it can't test the unit out", () => {
-    const form = { ...quickCheck, questionsToPass: undefined };
     const marked = marks("hello", "hello/quick-check", "hello/quick-check/t1");
-    expect(itemStatus("hello", form, emptyProgress(), undefined, marked)).toBe("done");
-    // The pass that tests the unit out (LessonPlayer, QuizPlayer) takes no marks at all: only the student's own tasks.
-    expect(quickCheckPassed("hello", form, unit.items, emptyProgress())).toBe(false);
+    expect(itemStatus("hello", quickCheck, emptyProgress(), undefined, marked)).toBe("done");
+    // The Quick Check's page shows its task marked, but the pass that tests the unit out (LessonPlayer's
+    // markTestedOut) reads the student's own tasks only. QuizPlayer's quickCheckPassed takes no marks at all.
+    expect(taskRow("hello", quickCheck, unit.items, emptyProgress(), marked)).toEqual({
+      done: [false],
+      shown: [true],
+      passed: false,
+    });
+    const own = withExercise("hello/quick-check/t1", done)(emptyProgress());
+    expect(taskRow("hello", quickCheck, unit.items, own, marked)).toEqual({ done: [true], shown: [true], passed: true });
     expect(unitProgress(unit, emptyProgress(), marked).testedOut).toBe(false);
+  });
+
+  it("shows a lesson's marked tasks as done in its player, apart from the student's own", () => {
+    const halfDone = withExercise("hello/lesson/b", done)(emptyProgress());
+    expect(taskRow("hello", lesson, unit.items, halfDone, marks("hello/lesson/a"))).toEqual({
+      done: [false, true],
+      shown: [true, true],
+      passed: false,
+    });
+    expect(taskRow("hello", lesson, unit.items, halfDone, marks("hello"))).toMatchObject({ shown: [true, true] });
+    // Undo: no marks, only the student's own work.
+    expect(taskRow("hello", lesson, unit.items, halfDone)).toMatchObject({ done: [false, true], shown: [false, true] });
+    // A task mark on a Quick Check is ignored: its tasks are an assessment.
+    expect(taskRow("hello", quickCheck, unit.items, emptyProgress(), marks("hello/quick-check/t1")).shown).toEqual([false]);
+  });
+
+  it("keeps a tested-out unit's items reading tested out, whatever the teacher marked", () => {
+    const testedOut = withTestedOut("hello")(emptyProgress());
+    expect(itemStatus("hello", quiz, testedOut, undefined, marks("hello/quiz"))).toBe("tested-out");
+    expect(itemStatus("hello", lesson, testedOut, undefined, marks("hello"))).toBe("tested-out");
+    expect(itemStatus("hello", lesson, testedOut, undefined, marks("hello/lesson/a", "hello/lesson/b"))).toBe("tested-out");
+    // What the student did anyway reads done, and an optional item the teacher marked reads done too.
+    expect(itemStatus("hello", quiz, withQuiz("hello/quiz", 40)(testedOut), undefined, marks("hello/quiz"))).toBe("done");
+    expect(itemStatus("hello", challenge, testedOut, undefined, marks("hello/challenge"))).toBe("done");
   });
 });
 
@@ -532,6 +563,9 @@ describe("quickCheckPassed: a Quick Check form that needs its questions too", ()
     expect(quickCheckPassed("u", form, items, apply([...tasksDone, withQuiz("u/qc2-a-questions", 100), withQuiz("u/qc2-a-questions", 25)]))).toBe(true);
     // The questions alone are not enough.
     expect(quickCheckPassed("u", form, items, apply([withQuiz("u/qc2-a-questions", 100)]))).toBe(false);
+    // The Quick Check's own page (taskRow) passes by the same rule.
+    expect(taskRow("u", form, items, apply([...tasksDone, withQuiz("u/qc2-a-questions", 50)])).passed).toBe(false);
+    expect(taskRow("u", form, items, apply([...tasksDone, withQuiz("u/qc2-a-questions", 75)])).passed).toBe(true);
   });
 
   it("rounds a whole percent fairly (2 of 3 is 67), and leaves a form with no questionsToPass as before", () => {

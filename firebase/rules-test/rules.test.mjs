@@ -283,9 +283,10 @@ describe("teacher marks (adjustments)", () => {
   });
 
   // Bulk marking writes many students' marks in one batch. Every write checks the teacher list (one document read
-  // each), and Firestore allows 20 such reads per batch. Of 40, 20 and 10, the emulator takes the largest, 40: it
-  // reads the teacher list once for the whole batch. Production may not, so bulk marking (client.ts setMarks) sends
-  // 20 students per batch: half of what passed here, and inside the 20 reads even if each write reads the list again.
+  // each), and Firestore allows 20 such reads per batch. Of 40, 20 and 10, the emulator takes the largest, 40, so it
+  // apparently reads the teacher list once for the whole batch. Production may not, so bulk marking sends 20 students
+  // per batch (MARK_BATCH_SIZE in src/lib/cloud/client.ts): half of what passed here, and inside the 20 reads even if
+  // each write reads the list again.
   it("a teacher marks 40 students in one batch", async () => {
     const db = env.authenticatedContext("t", teacher).firestore();
     const batch = writeBatch(db);

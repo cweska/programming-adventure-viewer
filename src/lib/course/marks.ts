@@ -100,6 +100,14 @@ export function itemMark(marks: CourseMarks, unitId: string, item: MarkedItem): 
   return undefined;
 }
 
+/** Whether the teacher counts an item of this unit as done (itemMark), asked by its id, as readiness.ts asks. */
+export function markedById(marks: CourseMarks, unitId: string, items: readonly MarkedItem[]): (id: string) => boolean {
+  return (id) => {
+    const found = items.find((item) => item.id === id);
+    return found !== undefined && itemMark(marks, unitId, found) !== undefined;
+  };
+}
+
 /**
  * The mark that makes one task count as done: a lesson exercise's own mark (task marks are for lessons only; on any
  * other kind of item they are ignored), else the item's (itemMark).

@@ -4,10 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { applyRun, helpRungs, isCampaignMode, LAST_HINT_LABEL, solutionUnlocked } from "../../components/course/exercise-logic";
-import { campaignModeSettings } from "../../components/course/LessonPlayer";
+import { campaignModeSettings, readinessFinish } from "../../components/course/LessonPlayer";
 import { ReadinessResult } from "../../components/course/ReadinessResult";
 import type { CourseProgress, ExerciseProgress } from "./contracts";
-import { normalizeMarks } from "./marks";
+import { markedById, normalizeMarks } from "./marks";
 import {
   emptyExercise,
   emptyProgress,
@@ -366,13 +366,60 @@ describe("teacher marks in the Readiness Check", () => {
     expect(plain).toContain('data-testid="readiness-waiting"');
     expect(plain).not.toContain("Your teacher");
     const boss = render(marks(`${U}/rc-miniboss-a`));
-    expect(boss).toContain("Your teacher marked the mini-boss complete.");
+    // One line for the mini-boss: never "not done yet" next to "marked complete".
+    expect(boss).toContain("Mini-boss: marked complete by your teacher. To get your result, do");
+    expect(boss).not.toContain("Mini-boss: not done yet.");
     expect(boss).not.toContain('data-testid="readiness-waiting"');
     expect(boss).toContain('data-verdict="waiting"');
     const whole = render(marks(U));
-    expect(whole).toContain("Your teacher marked the mini-boss complete.");
+    expect(whole).toContain("Mini-boss: marked complete by your teacher.");
     expect(whole).toContain("Your teacher marked this unit complete.");
     expect(whole).not.toContain('data-testid="readiness-verdict"');
+  });
+
+  it("a mark on Part 1 A's questions alone counts them answered, so Next up and the form's end never ask for them", () => {
+    const marked = marks(`${U}/rc-part1-a-questions`);
+    const asked = markedById(marked, U, items);
+    const summary = unitSummary(real);
+    // Every task passed, the questions never answered.
+    const tasks = apply(emptyProgress(), read("before-we-continue"), ...passAll("rc-part1-a"));
+    expect(nextUpItem(U, items, tasks)?.id).toBe("rc-part1-a-questions");
+    expect(nextUpItem(U, items, tasks, marked)?.id).toBe("rc-miniboss-a");
+    expect(lockReason(U, items, plan, tasks)).toBe("Answer Part 1 A's questions once.");
+    expect(lockReason(U, items, plan, tasks, asked)).toBeNull();
+    expect(readinessFinish(summary, plan, plan.required, tasks, true, asked)).toMatchObject({
+      complete: true,
+      text: "Every task is done, and your teacher marked the questions complete. Next: the mini-boss.",
+      href: "/intro-python/readiness-check/rc-miniboss-a",
+    });
+    // The core done: complete, with nothing left for Next up. The lock and the result stay the student's own.
+    const core = apply(tasks, boss("rc-miniboss-a"), answer("rc-explain", [0]));
+    expect(unitProgress(unit, core, marked)).toMatchObject({ complete: true, marked: 1 });
+    expect(nextUpItem(U, items, core, marked)).toBeUndefined();
+    expect(formsUnlocked(U, items, plan, apply(core, read("rc-review")))).toBe(false);
+    // A task not run yet is still named, and only the task.
+    const oneLeft = apply(emptyProgress(), read("before-we-continue"), ...passAll("rc-part1-a").slice(0, 8));
+    expect(nextUpItem(U, items, oneLeft, marked)?.id).toBe("rc-part1-a");
+    expect(part1Missing(U, items, plan, oneLeft, asked)).toBe(
+      "Not tried yet: Task 9, *Write a function from its goal*. Type your best try, even if it is not finished, and press Run once. That counts as tried.",
+    );
+    // A task missed: Mar'tu's notes still come next.
+    const missedOne = apply(emptyProgress(), read("before-we-continue"), ...passAll("rc-part1-a", [2]));
+    expect(nextUpItem(U, items, missedOne, marked)?.id).toBe("rc-review");
+    expect(readinessFinish(summary, plan, plan.required, missedOne, false, asked)).toMatchObject({
+      complete: false,
+      href: "/intro-python/readiness-check/rc-review",
+    });
+  });
+
+  it("a mark on Mar'tu's notes alone counts them read, so Next up goes on to the mini-boss", () => {
+    const missedOne = apply(emptyProgress(), read("before-we-continue"), allQuestions("rc-part1-a-questions"), ...passAll("rc-part1-a", [2]));
+    expect(nextUpItem(U, items, missedOne)?.id).toBe("rc-review");
+    const marked = marks(`${U}/rc-review`);
+    expect(statusWith(missedOne, "rc-review", marked)).toBe("done");
+    expect(nextUpItem(U, items, missedOne, marked)?.id).toBe("rc-miniboss-a");
+    // The forms open after the student's own visit to the notes: still locked.
+    expect(formsUnlocked(U, items, plan, missedOne)).toBe(false);
   });
 
   it("never saves the Readiness date because of a mark: only once the student did the core", () => {

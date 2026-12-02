@@ -106,15 +106,20 @@ export function ReadinessResult({
           />
         </p>
       ) : null}
-      <p data-testid="readiness-mini-boss">{BOSS_TEXT[result.miniBoss]}</p>
+      {bossMarked && miniBoss ? (
+        <p data-testid="readiness-mini-boss" data-marked="true">
+          Mini-boss: marked complete by your teacher. To get your result, do{" "}
+          <Link href={itemHref(unitId, miniBoss.id)}>{miniBoss.title}</Link> yourself.
+        </p>
+      ) : (
+        <p data-testid="readiness-mini-boss">{BOSS_TEXT[result.miniBoss]}</p>
+      )}
       {result.verdict ? (
         <p className="readiness-verdict" data-testid="readiness-verdict" role="status">
           {result.verdict === "ready" ? <span aria-hidden="true">★ </span> : null}
           {readinessVerdictText(result.verdict, result.score, result.total, unaided)}
         </p>
-      ) : bossMarked ? (
-        <p data-testid="readiness-boss-marked">Your teacher marked the mini-boss complete.</p>
-      ) : miniBoss ? (
+      ) : bossMarked ? null : miniBoss ? (
         <p data-testid="readiness-waiting">
           Next: <Link href={itemHref(unitId, miniBoss.id)}>{miniBoss.title}</Link>. Then Mar&apos;tu tells you the result.
         </p>
