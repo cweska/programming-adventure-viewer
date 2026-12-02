@@ -3,14 +3,28 @@ import { restoreSave, saveFrom } from "./autosave";
 import { emberkeepModule } from "./emberkeep";
 import { makeValidModule } from "./fixtures";
 import { campaignOutline, studentModules } from "./modules";
-import { createPartNavigation, goBack, goForward, recordPass, setPartCode, type PartNavigation } from "./navigation";
 import {
+  completeNavigation,
+  createPartNavigation,
+  earnedNavigation,
+  earnedParts,
+  goBack,
+  goForward,
+  recordPass,
+  setPartCode,
+  type PartNavigation,
+} from "./navigation";
+import {
+  floorMove,
   isAhead,
+  markedLessons,
   outlineLessons,
   positionFromSave,
   saveHasWork,
   shouldReport,
   startOf,
+  teacherFloor,
+  withTeacherFloor,
   type CampaignPosition,
   type LessonOutline,
 } from "./position";
@@ -246,5 +260,163 @@ describe("campaignOutline", () => {
         isAhead(positionFromSave(stored, lessons)!, startOf(lessons)!, lessons),
       );
     }
+  });
+});
+
+/** Three lessons of three parts each, like a module with more than one lesson (all real modules have one today). */
+const threeLessons: LessonOutline[] = ["one", "two", "three"].map((id) => ({
+  id,
+  beats: [{ id: `${id}-a` }, { id: `${id}-b` }, { id: `${id}-c` }],
+}));
+const mark = { at: "2026-12-02T10:00:00.000Z", by: "teacher@example.org" };
+
+describe("markedLessons", () => {
+  it("reads lesson marks and the module mark for one module only", () => {
+    const marks = { "m/one": mark, "m/three": mark, "other/two": mark, other: mark, "m/": mark };
+    const read = markedLessons("m", marks);
+    expect([...read.lessonIds].sort()).toEqual(["one", "three"]);
+    expect(read.moduleMarked).toBe(false);
+    expect(markedLessons("other", marks)).toEqual({ lessonIds: new Set(["two"]), moduleMarked: true });
+    expect(markedLessons("m", {})).toEqual({ lessonIds: new Set(), moduleMarked: false });
+  });
+});
+
+describe("teacherFloor", () => {
+  it("is the end of the furthest marked lesson, finished", () => {
+    expect(teacherFloor(threeLessons, ["one", "two"])).toEqual({
+      lessonId: "two",
+      beatId: "two-c",
+      status: "completed",
+    });
+    expect(teacherFloor(threeLessons, new Set(["two", "one"]))?.lessonId).toBe("two");
+    expect(teacherFloor(threeLessons, [])).toBeNull();
+  });
+
+  it("counts a module mark as every lesson", () => {
+    expect(teacherFloor(threeLessons, [], true)).toEqual({ lessonId: "three", beatId: "three-c", status: "completed" });
+    expect(teacherFloor([], [], true)).toBeNull();
+  });
+
+  it("ignores marks on lessons that aren't published or are gone", () => {
+    const module = makeValidModule();
+    const published = visibleLessons(module);
+    expect(teacherFloor(published, ["hall"])).toBeNull();
+    expect(teacherFloor(published, ["hall", "gate"])).toEqual({
+      lessonId: "gate",
+      beatId: "courtyard",
+      status: "completed",
+    });
+    // A module mark covers the published lessons only.
+    expect(teacherFloor(published, [], true)?.lessonId).toBe("gate");
+    // Once "hall" is published, its mark counts.
+    const both = module.lessons.map((item) => ({ ...item, published: true }));
+    expect(teacherFloor(visibleLessons({ ...module, lessons: both }), ["hall", "gate"])?.lessonId).toBe("hall");
+    expect(teacherFloor(threeLessons, ["gone"])).toBeNull();
+  });
+
+  it("skips a lesson with no parts", () => {
+    const withEmpty = [...threeLessons, { id: "empty", beats: [] }];
+    expect(teacherFloor(withEmpty, [], true)?.lessonId).toBe("three");
+    expect(teacherFloor(withEmpty, ["empty"])).toBeNull();
+  });
+
+  it("works on the real modules, where a lesson mark and a module mark are the same", () => {
+    for (const module of studentModules()) {
+      const visible = visibleLessons(module);
+      const last = visible[visible.length - 1];
+      expect(teacherFloor(visible, [last.id])).toEqual(teacherFloor(visible, [], true));
+      expect(teacherFloor(visible, [last.id])?.beatId).toBe(last.beats[last.beats.length - 1].id);
+    }
+  });
+});
+
+describe("withTeacherFloor", () => {
+  const floor = teacherFloor(threeLessons, ["two"]);
+  const row = (lessonId: string, beatId: string, status: "in_progress" | "completed" = "in_progress") => ({
+    lessonId,
+    beatId,
+    status,
+    latestCode: "print('mine')\n",
+    updatedAt: "2026-12-01T09:00:00.000Z",
+  });
+
+  it("raises a row that is behind the floor, keeping the student's last code", () => {
+    expect(withTeacherFloor(row("one", "one-b"), floor, threeLessons)).toEqual({
+      lessonId: "two",
+      beatId: "two-c",
+      status: "completed",
+      latestCode: "print('mine')\n",
+    });
+    // The end of the marked lesson, not yet finished by the student, is behind it too.
+    expect(withTeacherFloor(row("two", "two-c"), floor, threeLessons)?.status).toBe("completed");
+  });
+
+  it("gives back the row itself when it is level with the floor or past it", () => {
+    for (const ahead of [row("two", "two-c", "completed"), row("three", "three-a")]) {
+      expect(withTeacherFloor(ahead, floor, threeLessons)).toBe(ahead);
+    }
+  });
+
+  it("stands in for a missing row or one whose lesson is gone, and does nothing without a floor", () => {
+    expect(withTeacherFloor(null, floor, threeLessons)).toEqual({ ...floor, latestCode: "" });
+    expect(withTeacherFloor(undefined, floor, threeLessons)?.lessonId).toBe("two");
+    expect(withTeacherFloor(row("gone", "gone"), floor, threeLessons)?.lessonId).toBe("two");
+    const behind = row("one", "one-a");
+    expect(withTeacherFloor(behind, null, threeLessons)).toBe(behind);
+    expect(withTeacherFloor(null, null, threeLessons)).toBeNull();
+  });
+});
+
+describe("floorMove", () => {
+  const floorAt = (lessonId: string) => teacherFloor(threeLessons, [lessonId]);
+
+  it("does nothing without a floor, past it, or once the student finished the marked lesson", () => {
+    expect(floorMove(threeLessons, null, "one", false)).toEqual({ kind: "none" });
+    expect(floorMove(threeLessons, floorAt("one"), "two", false)).toEqual({ kind: "none" });
+    expect(floorMove(threeLessons, floorAt("two"), "two", true)).toEqual({ kind: "none" });
+    expect(floorMove(threeLessons, floorAt("two"), "gone", false)).toEqual({ kind: "none" });
+  });
+
+  it("opens the marked lesson in place when it is the one on screen", () => {
+    expect(floorMove(threeLessons, floorAt("two"), "two", false)).toEqual({ kind: "complete" });
+    expect(floorMove(threeLessons, floorAt("three"), "three", false)).toEqual({ kind: "complete" });
+  });
+
+  it("opens the lesson after a later marked lesson, or the end of the last one", () => {
+    expect(floorMove(threeLessons, floorAt("two"), "one", false)).toEqual({
+      kind: "open",
+      lessonIndex: 2,
+      atEnd: false,
+    });
+    expect(floorMove(threeLessons, floorAt("three"), "one", true)).toEqual({
+      kind: "open",
+      lessonIndex: 2,
+      atEnd: true,
+    });
+  });
+});
+
+describe("a marked lesson in this browser's save", () => {
+  it("never reports more than the student did: the save is made without what the mark opened", () => {
+    const own = passTo(3);
+    const before = positionFromSave(save(own, 3), lessons);
+    // The mark opens every part; the student goes Forward to the end without passing anything more.
+    let shown = completeNavigation(own, parts);
+    while (shown.index < parts.length - 1) shown = goForward(shown, parts);
+    const kept = save(earnedNavigation(shown, earnedParts(own), 3, parts), 3);
+    expect(positionFromSave(kept, lessons)).toEqual(before);
+    expect(shouldReport(positionFromSave(kept, lessons), before, lessons)).toBe(false);
+    // Saved with what the mark opened, the class would hear the student reached the end.
+    const leaked = save(shown, 3);
+    expect(shouldReport(positionFromSave(leaked, lessons), before, lessons)).toBe(true);
+  });
+
+  it("opens again where the student got to, with only their own passes", () => {
+    const own = passTo(3);
+    const kept = save(earnedNavigation(completeNavigation(own, parts), earnedParts(own), 3, parts), 3);
+    const restored = restoreSave(kept, lessons);
+    expect(restored?.nav.passed).toEqual(own.passed);
+    expect(restored?.nav.unlocked).toBe(own.unlocked);
+    expect(restored?.completed).toBe(false);
   });
 });

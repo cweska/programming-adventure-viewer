@@ -130,3 +130,92 @@ export function saveHasWork(save: SavedPlay, lessons: ReadonlyArray<LessonOutlin
   const inLesson = (id: string) => lesson?.beats.some((beat) => beat.id === id) === true;
   return save.passed.some(inLesson) || Object.keys(save.code).some(inLesson);
 }
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Teacher marks                                                                                     */
+/* ------------------------------------------------------------------------------------------------ */
+
+/** Where a teacher's marks put a student: the last part of a lesson, finished. */
+export type TeacherFloor = { lessonId: string; beatId: string; status: "completed" };
+
+/**
+ * One module's lessons that a teacher marked, read from the student's campaign marks: the key "module" marks the
+ * whole module, "module/lesson" one lesson. Only the keys matter here; what a mark holds is for showing.
+ */
+export function markedLessons(
+  moduleId: string,
+  marks: Readonly<Record<string, unknown>>,
+): { lessonIds: Set<string>; moduleMarked: boolean } {
+  const prefix = `${moduleId}/`;
+  const lessonIds = new Set<string>();
+  let moduleMarked = false;
+  for (const key of Object.keys(marks)) {
+    if (key === moduleId) moduleMarked = true;
+    else if (key.startsWith(prefix) && key.length > prefix.length) lessonIds.add(key.slice(prefix.length));
+  }
+  return { lessonIds, moduleMarked };
+}
+
+/**
+ * The furthest place a teacher's marks put a student: the end of the furthest marked lesson, finished. Lessons are
+ * done in order, so a marked lesson counts the ones before it as done too, and a module mark counts every lesson.
+ * Marks on lessons that aren't in `lessons` (not published, or gone) are ignored. Null when nothing here is marked.
+ */
+export function teacherFloor(
+  lessons: ReadonlyArray<LessonOutline>,
+  markedLessonIds: ReadonlySet<string> | ReadonlyArray<string>,
+  moduleMarked = false,
+): TeacherFloor | null {
+  const marked = new Set(markedLessonIds);
+  for (let index = lessons.length - 1; index >= 0; index -= 1) {
+    const lesson = lessons[index];
+    const last = lesson.beats[lesson.beats.length - 1];
+    // A lesson with no parts has no place to stand on.
+    if (!last) continue;
+    if (moduleMarked || marked.has(lesson.id)) return { lessonId: lesson.id, beatId: last.id, status: "completed" };
+  }
+  return null;
+}
+
+/**
+ * A class row with the teacher's floor under it: the floor when the row is behind it (or there is no row), else the
+ * row itself, unchanged. So `withTeacherFloor(row, …) !== row` says the marks moved it. The row's code stays: it is
+ * still the last code the student typed.
+ */
+export function withTeacherFloor<Row extends CampaignPosition>(
+  row: Row | null | undefined,
+  floor: TeacherFloor | null,
+  lessons: ReadonlyArray<LessonOutline>,
+): Row | CampaignPosition | null {
+  if (!floor) return row ?? null;
+  if (row && !isAhead(floor, row, lessons)) return row;
+  return { ...floor, latestCode: row?.latestCode ?? "" };
+}
+
+/**
+ * What the Player does with a floor, given the lesson on screen:
+ * - "none": nothing is marked, or the student is past the marked lesson, or finished it themselves;
+ * - "complete": the lesson on screen is the marked one, so it opens up in place (the student keeps their part);
+ * - "open": a later lesson is marked, so the lesson after it opens at its start, or, when the marked lesson is the
+ *   last one, that lesson opens at its end.
+ */
+export type FloorMove =
+  | { kind: "none" }
+  | { kind: "complete" }
+  | { kind: "open"; lessonIndex: number; atEnd: boolean };
+
+export function floorMove(
+  lessons: ReadonlyArray<LessonOutline>,
+  floor: TeacherFloor | null,
+  lessonIdOnScreen: string,
+  finishedOnScreen: boolean,
+): FloorMove {
+  if (!floor) return { kind: "none" };
+  const marked = lessons.findIndex((lesson) => lesson.id === floor.lessonId);
+  const screen = lessons.findIndex((lesson) => lesson.id === lessonIdOnScreen);
+  if (marked < 0 || screen < 0 || screen > marked) return { kind: "none" };
+  if (screen === marked) return finishedOnScreen ? { kind: "none" } : { kind: "complete" };
+  return marked + 1 < lessons.length
+    ? { kind: "open", lessonIndex: marked + 1, atEnd: false }
+    : { kind: "open", lessonIndex: marked, atEnd: true };
+}
