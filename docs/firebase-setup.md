@@ -110,9 +110,13 @@ NEXT_DIST_DIR=.next-cloud npm run build:e2e-cloud
 NEXT_DIST_DIR=.next-cloud npm run test:e2e:cloud
 ```
 
-That build talks only to the emulators, and signs in made-up test accounts. `NEXT_DIST_DIR` keeps it apart from
-the regular build (it changes `next-env.d.ts`; `git checkout next-env.d.ts` puts that back). CI runs the rules tests
-and these tests in a job of their own, and checks that the regular build has none of the emulator code.
+That build talks only to the emulators, and signs in made-up test accounts. It leaves out any Firebase settings in
+`.env.local`, so it always uses the emulators' demo project. `NEXT_DIST_DIR` keeps it apart from the regular build
+in `.next`. Without it, the emulator build takes the regular build's place: run `npm run build` again before
+`npm start` or `npm run test:e2e`. The custom folder changes `next-env.d.ts`; `git checkout next-env.d.ts` puts that
+back. After adding, renaming or removing a page, build both folders again (or delete the one you don't need): each
+build's type check also reads the other folder's page types, and old ones make it fail. CI runs the rules tests and
+these tests in a job of their own, and checks that the regular build has none of the emulator code.
 
 ## Work saved before accounts
 

@@ -29,9 +29,15 @@ export default defineConfig({
   webServer: {
     command: `npx next start -p ${PORT}`,
     url: `http://127.0.0.1:${PORT}`,
-    // The same settings as the build, so the server's pages and the browser agree that accounts are on.
+    // The same settings as the build, so the server's pages and the browser agree that accounts are on. The empty
+    // Firebase settings beat any real ones in .env.local, which the server would read: here, only the demo project
+    // the emulators start with is right (config.ts fills it in).
     env: {
       NEXT_PUBLIC_FIREBASE_EMULATORS: "1",
+      NEXT_PUBLIC_FIREBASE_API_KEY: "",
+      NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: "",
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: "",
+      NEXT_PUBLIC_FIREBASE_APP_ID: "",
       NEXT_DIST_DIR: process.env.NEXT_DIST_DIR || ".next",
     },
     reuseExistingServer: !process.env.CI,

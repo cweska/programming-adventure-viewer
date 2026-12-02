@@ -89,11 +89,33 @@ async function progressOf(uid: string): Promise<ProgressFields | null> {
   return (await readDoc(`progress/${uid}`)) as ProgressFields | null;
 }
 
-type Course = { exercises?: Record<string, { done?: boolean }>; read?: Record<string, boolean> };
+type Course = {
+  exercises?: Record<string, { done?: boolean }>;
+  read?: Record<string, boolean>;
+  testedOut?: Record<string, boolean>;
+  readiness?: Record<string, unknown>;
+};
 
 /** The course in a student's class document, read back from its JSON text. */
 function courseIn(doc: ProgressFields | null): Course | null {
   return doc?.course ? (JSON.parse(doc.course) as Course) : null;
+}
+
+/**
+ * For a student who did nothing herself: no task, test-out or Readiness Check date in her own progress, in this
+ * browser or in her class copy. Hiding the tab writes both at once, so a mark copied into them shows up here.
+ */
+async function expectNothingOfHerOwn(page: Page, uid: string) {
+  await hideTab(page);
+  const own = JSON.parse((await browserItem(page, "intro-python:v1")) ?? "null") as Course | null;
+  // The class write starts when the tab hides. Give it time to arrive.
+  await page.waitForTimeout(2_000);
+  for (const course of [own, courseIn(await progressOf(uid))]) {
+    expect(course?.exercises ?? {}).toEqual({});
+    expect(course?.testedOut ?? {}).toEqual({});
+    expect(course?.readiness ?? {}).toEqual({});
+  }
+  await showTab(page);
 }
 
 function taskDone(doc: ProgressFields | null): boolean {
@@ -232,21 +254,23 @@ test("on a shared computer, work one student says isn't hers is kept for the stu
 test("a teacher's marks show on the student's unit page as they are made and undone", async ({ page, browser }) => {
   const unitPage = "/intro-python/hello-world";
   const markedTask = "hello-world/before-the-first-spell/what-an-error-looks-like";
+  const markedPart = "hello-world/boxes-with-labels/keyboard-symbols";
   const markedItem = "hello-world/words-in-quotes";
   await page.goto(unitPage);
   const uid = await signIn(page, ava);
   await joinClass(page);
-  await expect(page.getByTestId("item-status-before-the-first-spell")).toHaveAttribute("data-status", "not-started");
-  await expect(page.getByTestId("item-status-words-in-quotes")).toHaveAttribute("data-status", "not-started");
+  for (const item of ["before-the-first-spell", "boxes-with-labels", "words-in-quotes"]) {
+    await expect(page.getByTestId(`item-status-${item}`)).toHaveAttribute("data-status", "not-started");
+  }
 
   const teacherPage = await openTeacherView(browser);
   await openStudent(teacherPage, ava, uid);
   await openGroup(teacherPage, uid, "course", "hello-world");
-  // The lesson's only task (so the whole lesson counts as done), and a whole lesson.
-  await teacherPage.getByTestId(`mark-course-${markedTask}`).click();
-  await expect(teacherPage.getByTestId(`undo-course-${markedTask}`)).toBeVisible();
-  await teacherPage.getByTestId(`mark-course-${markedItem}`).click();
-  await expect(teacherPage.getByTestId(`undo-course-${markedItem}`)).toBeVisible();
+  // A lesson's only task (so the whole lesson counts as done), one task of a lesson of eight, and a whole lesson.
+  for (const key of [markedTask, markedPart, markedItem]) {
+    await teacherPage.getByTestId(`mark-course-${key}`).click();
+    await expect(teacherPage.getByTestId(`undo-course-${key}`)).toBeVisible();
+  }
   await expect(teacherPage.getByTestId(`mark-line-course-${markedItem}`)).toContainText(`Marked by ${teacher.name}`);
 
   // The student's page was never reloaded: the marks arrive by themselves.
@@ -255,11 +279,14 @@ test("a teacher's marks show on the student's unit page as they are made and und
     await expect(page.getByTestId(`item-marked-${item}`)).toHaveText("Marked by your teacher");
     await expect(page.getByTestId(`item-row-${item}`)).toHaveAttribute("data-marked", "true");
   }
+  // One task of eight starts the lesson. It doesn't finish it.
+  await expect(page.getByTestId("item-status-boxes-with-labels")).toHaveAttribute("data-status", "in-progress");
+  await expect(page.getByTestId("item-marked-boxes-with-labels")).toHaveCount(0);
   const marks = (await readDoc(`adjustments/${uid}`)) as { course?: Record<string, { by: string }> } | null;
-  expect(Object.keys(marks?.course ?? {}).sort()).toEqual([markedTask, markedItem].sort());
+  expect(Object.keys(marks?.course ?? {}).sort()).toEqual([markedTask, markedPart, markedItem].sort());
   expect(marks?.course?.[markedItem]?.by).toBe(teacher.email);
   // Marks never go into the student's own progress.
-  expect(courseIn(await progressOf(uid))?.exercises ?? {}).toEqual({});
+  await expectNothingOfHerOwn(page, uid);
 
   // Undo gives the student back exactly what they did themselves.
   await teacherPage.getByTestId(`undo-course-${markedItem}`).click();
@@ -268,8 +295,22 @@ test("a teacher's marks show on the student's unit page as they are made and und
   await expect(page.getByTestId("item-marked-words-in-quotes")).toHaveCount(0);
   await expect(page.getByTestId("item-status-before-the-first-spell")).toHaveAttribute("data-status", "done");
   await expect
-    .poll(async () => Object.keys(((await readDoc(`adjustments/${uid}`)) as { course?: object } | null)?.course ?? {}))
-    .toEqual([markedTask]);
+    .poll(async () =>
+      Object.keys(((await readDoc(`adjustments/${uid}`)) as { course?: object } | null)?.course ?? {}).sort(),
+    )
+    .toEqual([markedTask, markedPart].sort());
+
+  // A whole unit, on the one unit page that saves something by itself: the Readiness Check's date, once the
+  // student has done its core. A unit the teacher marked is done for her, but she hasn't done it herself.
+  await page.goto("/intro-python/readiness-check");
+  await expect(page.getByTestId("account-name")).toContainText(CLASS.name);
+  await teacherPage.getByTestId("mark-course-readiness-check").click();
+  await expect(teacherPage.getByTestId("undo-course-readiness-check")).toBeVisible();
+  for (const item of ["rc-part1-a", "rc-explain"]) {
+    await expect(page.getByTestId(`item-status-${item}`)).toHaveAttribute("data-status", "done");
+    await expect(page.getByTestId(`item-marked-${item}`)).toHaveText("Marked by your teacher");
+  }
+  await expectNothingOfHerOwn(page, uid);
   await teacherPage.context().close();
 });
 

@@ -50,6 +50,16 @@ jobs:
           NEXT_PUBLIC_FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
           # The school domain isn't a variable: it is in firebase/school.json.
 
+      # The test sign-in hook is only for the emulator build (build:e2e-cloud). The real site must never have it.
+      # ci.yml checks a build without Firebase settings; this checks the one that goes live, with them.
+      - name: Check the site has no emulator code
+        run: |
+          test -d out
+          if grep -rl "__emberkeepEmulator" out; then
+            echo "The site build has the emulator sign-in hook in it. Only build:e2e-cloud may have it."
+            exit 1
+          fi
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
