@@ -26,9 +26,10 @@ import {
 import { cloudEnabled } from "./config";
 import { isEmptyCourseProgress, mergeCourseProgress } from "./merge";
 import {
+  afterSave,
   createSaveQueue,
-  keepCompleted,
-  sameRow,
+  nextCampaignRow,
+  saveBody,
   type CampaignRowInput,
   type SavePatch,
   type SaveQueue,
@@ -45,7 +46,8 @@ export type CloudState = {
    * they are queued, so a Player that opens later sees the latest place.
    */
   saved: ProgressDoc | null;
-  sync: "idle" | "pending" | "saving" | "saved" | "failed";
+  /** How the class saves are going. "off": none go out from this page (the class copy couldn't load). */
+  sync: "off" | "idle" | "pending" | "saving" | "saved" | "failed";
   /** When the last save reached the class (milliseconds since 1970). */
   savedAt?: number;
   /** Something the student should read, e.g. the account can't save to a class. */
@@ -55,6 +57,8 @@ export type CloudState = {
 const NO_PLACEMENT: Placement = { classroomId: "", classroomName: "", joinCode: "" };
 /** How long Sign out waits for the last save before it asks the student what to do. */
 export const SIGN_OUT_WAIT_MS = 8000;
+/** A save with no answer for this long shows as not saved yet. Offline, it waits for the internet without failing. */
+export const SLOW_SAVE_MS = 15_000;
 /** Which account this browser's saved progress belongs to. */
 export const OWNER_KEY = "emberkeep-cloud-owner";
 /** Everything in this browser that belongs to one student (cleared when another student signs in here). */
@@ -66,6 +70,8 @@ const SAVES_REFUSED =
 const UNSAVED_AT_SIGN_OUT =
   "Your latest work isn't saved to your class yet. Check the internet, then try again. " +
   "If you sign out anyway, your work stays on this computer.";
+const REFUSED_AT_SIGN_OUT =
+  "Your class isn't taking saves right now. If you sign out anyway, your work stays on this computer.";
 
 let state: CloudState = {
   status: cloudEnabled ? "loading" : "off",
@@ -82,6 +88,13 @@ let queue: SaveQueue | null = null;
 let stopSync: (() => void) | null = null;
 /** The course text the class has, so an unchanged course isn't sent again. */
 let lastCourseText = "";
+/**
+ * True once the class has the student's document. Saves then leave the class fields out, so the document keeps its
+ * class: another tab may have joined one that this tab doesn't know about, and must not be undone from here.
+ */
+let classHasDoc = false;
+/** Page code with saves of its own (the Player's typed code). They run first whenever saves go out at once. */
+const flushHooks = new Set<() => void>();
 /** A join on its way. Saves wait for it, so they carry the new class and can't put the old one back. */
 let joining: Promise<unknown> = Promise.resolve();
 
@@ -149,6 +162,17 @@ function knownDoc(identity: Identity): ProgressDoc {
   );
 }
 
+/** Lets page code put its own waiting saves in the queue (see beforeCloudFlush). */
+function runFlushHooks() {
+  for (const hook of [...flushHooks]) {
+    try {
+      hook();
+    } catch (error) {
+      console.error("Could not add a save before sending.", error);
+    }
+  }
+}
+
 /**
  * Sends one write from the queue: the course (only if the class copy is behind) and every waiting campaign row.
  * Resolves false when there was nothing to send.
@@ -156,34 +180,31 @@ function knownDoc(identity: Identity): ProgressDoc {
 async function writePatch(identity: Identity, patch: SavePatch, live: () => boolean): Promise<boolean> {
   await joining;
   if (!live()) throw new Error("This save belongs to a student who signed out.");
-  let course: ReturnType<typeof courseFields> | null = null;
-  let sentCourse = "";
-  if (patch.course) {
-    const progress = getCourseProgress();
-    const text = courseText(progress);
-    if (text !== lastCourseText) {
-      course = courseFields(progress);
-      sentCourse = text;
-    }
+  const progress = patch.course ? getCourseProgress() : null;
+  const text = progress ? courseText(progress) : lastCourseText;
+  const body = saveBody(patch, text, lastCourseText, new Date().toISOString());
+  if (!body) return false;
+  const course = body.course && progress ? courseFields(progress) : null;
+  const fields: Partial<ProgressDoc> = { ...(course ?? {}) };
+  if (body.campaign) fields.campaign = body.campaign;
+  if (!classHasDoc) {
+    // Another tab may have made the document since this tab looked (by joining a class). Its class must stay.
+    const fresh = await readOwnProgress(identity.uid);
+    if (!live()) throw new Error("This save belongs to a student who signed out.");
+    if (fresh) classHasDoc = true;
   }
-  const updatedAt = new Date().toISOString();
-  const rows = Object.entries(patch.campaign ?? {});
-  if (!course && rows.length === 0) return false;
-  const body: Partial<ProgressDoc> = { ...(course ?? {}) };
-  if (rows.length > 0) {
-    body.campaign = Object.fromEntries(rows.map(([moduleId, row]) => [moduleId, { ...row, updatedAt }]));
+  try {
+    await saveOwnProgress(identity, classHasDoc ? null : state.placement, fields);
+  } catch (error) {
+    // The document may be gone (a teacher can remove it). The next try sends the class too, so it can be made again.
+    if (live() && errorCode(error) === "permission-denied") classHasDoc = false;
+    throw error;
   }
-  await saveOwnProgress(identity, state.placement, body);
   if (!live()) return true;
-  if (course) lastCourseText = sentCourse;
+  classHasDoc = true;
+  if (course) lastCourseText = text;
   const doc = knownDoc(identity);
-  const campaign = { ...doc.campaign };
-  // A newer row queued during the write is already in `saved` and stays. Rows that are still current get the time.
-  for (const [moduleId, row] of rows) {
-    const current = campaign[moduleId];
-    if (!current || sameRow(current, row)) campaign[moduleId] = { ...row, updatedAt };
-  }
-  set({ saved: { ...doc, ...(course ?? {}), ...state.placement, campaign } });
+  set({ saved: { ...doc, ...(course ?? {}), ...state.placement, campaign: afterSave(doc.campaign, body.campaign) } });
   return true;
 }
 
@@ -196,6 +217,7 @@ function startSync(identity: Identity, saved: ProgressDoc | null) {
   lastCourseText = remote ? courseText(remote) : "";
 
   let live = true;
+  let slow: ReturnType<typeof setTimeout> | undefined;
   const saves = createSaveQueue({
     now: () => Date.now(),
     setTimer: (fn, ms) => setTimeout(fn, ms),
@@ -203,6 +225,13 @@ function startSync(identity: Identity, saved: ProgressDoc | null) {
     write: (patch) => writePatch(identity, patch, () => live),
     onStatus: (sync, info) => {
       if (!live) return;
+      clearTimeout(slow);
+      if (sync === "saving") {
+        // Offline, the write waits for the internet without failing. The student should know it isn't saved yet.
+        slow = setTimeout(() => {
+          if (live && state.sync === "saving") set({ sync: "failed" });
+        }, SLOW_SAVE_MS);
+      }
       const patch: Partial<CloudState> = { sync };
       if (sync === "saved") {
         patch.savedAt = info.savedAt;
@@ -220,23 +249,30 @@ function startSync(identity: Identity, saved: ProgressDoc | null) {
     void saves.flushNow();
   }
 
-  const unsubscribe = subscribeCourseProgress(() => saves.queueCourse());
-  // Waits one microtask, so a Player's own save on the same event gets into this write.
-  const flushSoon = () => queueMicrotask(() => void saves.flushNow());
+  // Another tab's changes are read in here too, but that tab sends them. Sending them again would double the writes.
+  const unsubscribe = subscribeCourseProgress((fromOtherTab) => {
+    if (!fromOtherTab) saves.queueCourse();
+  });
+  // Page code's waiting saves (the Player's typed code) go in first, whichever event listener runs first.
+  const flushAtOnce = () => {
+    runFlushHooks();
+    void saves.flushNow();
+  };
   const onVisibility = () => {
-    if (document.visibilityState === "hidden") flushSoon();
+    if (document.visibilityState === "hidden") flushAtOnce();
   };
   const onOnline = () => {
     if (saves.pending()) void saves.flushNow();
   };
-  window.addEventListener("pagehide", flushSoon);
+  window.addEventListener("pagehide", flushAtOnce);
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("online", onOnline);
   stopSync = () => {
     live = false;
+    clearTimeout(slow);
     saves.stop();
     unsubscribe();
-    window.removeEventListener("pagehide", flushSoon);
+    window.removeEventListener("pagehide", flushAtOnce);
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("online", onOnline);
     if (queue === saves) queue = null;
@@ -280,17 +316,20 @@ async function onIdentity(identity: Identity | null) {
   try {
     saved = await readOwnProgress(identity.uid);
   } catch {
+    // No saves start: they could write over class work this browser never saw.
     set({
       status: "signed-in",
       identity,
       placement: NO_PLACEMENT,
       saved: null,
-      sync: "failed",
+      sync: "off",
       savedAt: undefined,
-      notice: "Your class progress couldn't load. Your work still saves on this computer.",
+      notice:
+        "Your class progress couldn't load. Your work still saves on this computer. Reload the page to try again.",
     });
     return;
   }
+  classHasDoc = saved !== null;
   const placement: Placement = saved
     ? { classroomId: saved.classroomId ?? "", classroomName: saved.classroomName ?? "", joinCode: saved.joinCode ?? "" }
     : NO_PLACEMENT;
@@ -345,13 +384,18 @@ export async function signInGoogle(): Promise<string> {
 export async function signOut(anyway = false): Promise<{ message: string; unsaved: boolean }> {
   const saves = queue;
   if (!anyway && saves) {
+    // Code the Player is still holding goes in this last save too.
+    runFlushHooks();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const gaveUp = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS);
     });
     const done = await Promise.race([saves.flushNow(), gaveUp]);
     clearTimeout(timer);
-    if (!done) return { message: UNSAVED_AT_SIGN_OUT, unsaved: true };
+    if (!done) {
+      // When the class refuses saves, the internet isn't the problem.
+      return { message: state.notice === SAVES_REFUSED ? REFUSED_AT_SIGN_OUT : UNSAVED_AT_SIGN_OUT, unsaved: true };
+    }
   }
   try {
     await signOutOfClass();
@@ -363,7 +407,20 @@ export async function signOut(anyway = false): Promise<{ message: string; unsave
 
 /** Sends every save that is waiting, at once. The Player calls this when the tab is hidden or closed. */
 export function flushCloudSaves(): Promise<boolean> {
-  return queue ? queue.flushNow() : Promise.resolve(true);
+  if (!queue) return Promise.resolve(true);
+  runFlushHooks();
+  return queue.flushNow();
+}
+
+/**
+ * Runs `hook` right before saves go out at once (tab hidden, page closing, sign-out), so whatever it queues goes in
+ * that same write. The Player uses it for code it is still holding back. Returns the undo.
+ */
+export function beforeCloudFlush(hook: () => void): () => void {
+  flushHooks.add(hook);
+  return () => {
+    flushHooks.delete(hook);
+  };
 }
 
 /** Puts the signed-in student in a class by its join code. Returns an error message, or "" when it worked. */
@@ -380,6 +437,7 @@ export async function joinWithCode(code: string): Promise<string> {
     const result = await joinClassroom(identity, code, placement, course ?? {});
     if (state.identity?.uid !== identity.uid) return;
     if (result.wrote) {
+      classHasDoc = true;
       if (course) lastCourseText = text;
       saves?.noteOneOffWrite();
       set({ saved: { ...knownDoc(identity), ...(course ?? {}), ...result.placement } });
@@ -408,9 +466,8 @@ export function queueCampaign(moduleId: string, row: CampaignRowInput): void {
   const { identity, status } = state;
   const saves = queue;
   if (status !== "signed-in" || !identity?.student || !saves) return;
-  const known = savedCampaign(moduleId);
-  const next = keepCompleted(row, known);
-  if (known && sameRow(known, next)) return;
+  const next = nextCampaignRow(savedCampaign(moduleId), row);
+  if (!next) return;
   const doc = knownDoc(identity);
   // Saved here at once, so a Player that opens now sees this place, before the write goes out.
   const updatedAt = new Date().toISOString();

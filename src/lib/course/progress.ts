@@ -400,11 +400,14 @@ export function withSettings(patch: Partial<CourseSettings>): ProgressUpdate {
 /* The store                                                                                         */
 /* ------------------------------------------------------------------------------------------------ */
 
+export type ProgressListener = (fromOtherTab: boolean) => void;
+
 export type ProgressStore = {
   get(): CourseProgress;
   update(fn: ProgressUpdate): CourseProgress;
   replace(progress: CourseProgress): void;
-  subscribe(listener: () => void): () => void;
+  /** `fromOtherTab` is true when the change is another tab's save, read in here (that tab sends it to the class). */
+  subscribe(listener: ProgressListener): () => void;
   /** Write any pending change to storage now. */
   flush(): void;
   /** False when this browser is not saving progress (it still works for this visit). */
@@ -427,7 +430,7 @@ export function createProgressStore(
   let pending: ProgressUpdate[] = [];
   /** The stored text this tab last read or wrote (anything else there came from another tab). */
   let synced: string | null = null;
-  const listeners = new Set<() => void>();
+  const listeners = new Set<ProgressListener>();
 
   /** The stored text, or undefined when it cannot be read. */
   function readText(): string | null | undefined {
@@ -450,8 +453,8 @@ export function createProgressStore(
     return current;
   }
 
-  function emit() {
-    for (const listener of [...listeners]) listener();
+  function emit(fromOtherTab = false) {
+    for (const listener of [...listeners]) listener(fromOtherTab);
   }
 
   /**
@@ -502,7 +505,8 @@ export function createProgressStore(
     } else {
       saveWorks = false;
     }
-    if (changed) emit();
+    // This tab's own updates were announced when they were made; what is new here came from another tab.
+    if (changed) emit(true);
   }
 
   function schedule() {
@@ -556,14 +560,14 @@ export function createProgressStore(
       ensure();
       if (dirty) {
         // Keep this tab's unsaved changes, on top of what the other tab saved; they are written next.
-        if (rebase()) emit();
+        if (rebase()) emit(true);
         return;
       }
       const text = readText();
       if (text === undefined || text === synced) return;
       current = parseProgress(text);
       synced = text;
-      emit();
+      emit(true);
     },
   };
 }
@@ -637,8 +641,11 @@ export function flushCourseProgress(): void {
   store.flush();
 }
 
-/** Listen for any change to the course progress outside React (class accounts sync it). Returns the unsubscribe. */
-export function subscribeCourseProgress(listener: () => void): () => void {
+/**
+ * Listen for any change to the course progress outside React (class accounts sync it). The listener hears whether
+ * the change came from another tab. Returns the unsubscribe.
+ */
+export function subscribeCourseProgress(listener: ProgressListener): () => void {
   attachWindowListeners();
   return store.subscribe(listener);
 }

@@ -105,6 +105,23 @@ describe("students", () => {
     );
   });
 
+  it("a save that leaves the class out keeps the class the document has", async () => {
+    const db = env.authenticatedContext("ava", ava).firestore();
+    const ref = doc(db, "progress", "ava");
+    // A brand-new document must say which class it is in (the app sends the class until the document exists).
+    const { classroomId: _c, classroomName: _n, joinCode: _j, ...noClass } = own("ava", ava, { course: "{}" });
+    await assertFails(setDoc(ref, noClass, { merge: true }));
+    await assertSucceeds(
+      setDoc(ref, own("ava", ava, { classroomId: "c1", classroomName: "Tech 3", joinCode: "EMBER3" })),
+    );
+    // Later saves (another tab's, say) leave the class out, and the class stays.
+    await assertSucceeds(setDoc(ref, { ...noClass, course: "{\"v\":2}" }, { merge: true }));
+    const saved = (await getDoc(ref)).data();
+    if (saved?.classroomId !== "c1" || saved?.joinCode !== "EMBER3" || saved?.course !== '{"v":2}') {
+      throw new Error(`The class or the course didn't stay: ${JSON.stringify(saved)}`);
+    }
+  });
+
   it("can't add fields, fake an email, or see classes and the teacher list", async () => {
     const db = env.authenticatedContext("ava", ava).firestore();
     await assertFails(setDoc(doc(db, "progress", "ava"), { ...own("ava", ava), grade: "A" }));

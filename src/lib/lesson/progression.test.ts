@@ -6,6 +6,7 @@ import {
   commitProgress,
   gradeRun,
   nextTheaterState,
+  partStatus,
   visibleLessons,
 } from "./progression";
 
@@ -88,6 +89,15 @@ describe("progression", () => {
       }),
     ).resolves.toBe(true);
     expect(writes).toEqual(["saved"]);
+  });
+
+  it("keeps a finished lesson finished, and says when that is all a save does", () => {
+    expect(partStatus("in_progress", false)).toEqual({ status: "in_progress", again: false });
+    // Running the last part of a finished lesson again: still finished, and not news for the teacher.
+    expect(partStatus("in_progress", true)).toEqual({ status: "completed", again: true });
+    // Finishing the lesson is news, whether or not this browser thought it was finished already.
+    expect(partStatus("completed", false)).toEqual({ status: "completed", again: false });
+    expect(partStatus("completed", true)).toEqual({ status: "completed", again: false });
   });
 
   it("shows published lessons in order", () => {

@@ -61,6 +61,19 @@ export function gradeRun(beat: Beat, result: RunResult): Grade {
   };
 }
 
+export type PartStatus = "in_progress" | "completed";
+
+/**
+ * The status saved for a part the student reached. A finished lesson stays finished: running its last part again
+ * must not tell the class it's back in progress. `again` is true when the lesson was already finished, so this
+ * save only keeps it that way. A server deployment then saves just the part and code, because saving "completed"
+ * emails the teacher, and they already heard about this lesson.
+ */
+export function partStatus(asked: PartStatus, lessonFinished: boolean): { status: PartStatus; again: boolean } {
+  if (asked === "completed") return { status: "completed", again: false };
+  return lessonFinished ? { status: "completed", again: true } : { status: "in_progress", again: false };
+}
+
 export async function commitProgress(
   preview: boolean,
   write: () => Promise<void> | void,

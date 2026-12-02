@@ -8,6 +8,8 @@ import { joinWithCode, signInGoogle, signOut, useCloud, type CloudState } from "
 /** What the student sees about their class saves. */
 function syncText(sync: CloudState["sync"], savedAt: number | undefined): string {
   switch (sync) {
+    case "off":
+      return "";
     case "saving":
       return "Saving…";
     case "failed":
@@ -32,11 +34,18 @@ export function AccountBar() {
   /** Sign out found work the class doesn't have yet: offer "Sign out anyway". */
   const [unsaved, setUnsaved] = useState(false);
 
+  // The save got through after all, so the sign-out warning no longer holds.
+  if (unsaved && cloud.sync === "saved") {
+    setUnsaved(false);
+    setError("");
+  }
+
   if (!cloudEnabled || cloud.status === "off") return null;
 
   async function run(action: () => Promise<string>) {
     setBusy(true);
     setError("");
+    setUnsaved(false);
     const message = await action();
     setBusy(false);
     setError(message);

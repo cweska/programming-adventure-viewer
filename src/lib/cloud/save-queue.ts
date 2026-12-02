@@ -77,6 +77,60 @@ export function sameRow(left: CampaignRowInput, right: CampaignRowInput): boolea
   );
 }
 
+/**
+ * The row to queue for a module, kept finished when the class has that lesson finished. Null when the class already
+ * has exactly this row, so it isn't sent again.
+ */
+export function nextCampaignRow(
+  known: CampaignRowInput | null | undefined,
+  row: CampaignRowInput,
+): CampaignRowInput | null {
+  const next = keepCompleted(row, known);
+  return known && sameRow(known, next) ? null : next;
+}
+
+/** A campaign row as the class stores it. */
+export type SavedCampaignRow = CampaignRowInput & { updatedAt: string };
+
+/** What one write from the queue holds: whether to send the course, and the campaign rows with their time. */
+export type SaveBody = { course: boolean; campaign?: Record<string, SavedCampaignRow> };
+
+/**
+ * Turns what the queue hands over into one write. The course goes only when its text differs from what the class
+ * has (`classCourseText`). Null when that leaves nothing to send, so no write goes out at all.
+ */
+export function saveBody(
+  patch: SavePatch,
+  courseText: string,
+  classCourseText: string,
+  updatedAt: string,
+): SaveBody | null {
+  const course = patch.course === true && courseText !== classCourseText;
+  const rows = Object.entries(patch.campaign ?? {});
+  if (!course && rows.length === 0) return null;
+  const body: SaveBody = { course };
+  if (rows.length > 0) {
+    body.campaign = Object.fromEntries(rows.map(([moduleId, row]) => [moduleId, { ...row, updatedAt }]));
+  }
+  return body;
+}
+
+/**
+ * The campaign rows this browser knows after a write went through. A newer row queued during the write is already
+ * known and stays; rows that are still current get the time they were saved.
+ */
+export function afterSave(
+  known: Record<string, SavedCampaignRow> | undefined,
+  sent: Record<string, SavedCampaignRow> | undefined,
+): Record<string, SavedCampaignRow> {
+  const campaign = { ...known };
+  for (const [moduleId, row] of Object.entries(sent ?? {})) {
+    const current = campaign[moduleId];
+    if (!current || sameRow(current, row)) campaign[moduleId] = row;
+  }
+  return campaign;
+}
+
 type Waiting = { course: boolean; campaign: Record<string, CampaignRowInput>; since: number };
 
 /** Puts an older batch (one that failed) back under newer changes. Newer rows win, but never un-finish a lesson. */

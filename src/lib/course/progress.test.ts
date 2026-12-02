@@ -318,6 +318,31 @@ describe("the store", () => {
     store.reload();
     expect(store.get().read).toEqual({ "u/other": true });
   });
+
+  it("tells listeners which changes came from another tab", () => {
+    const storage = memoryStorage();
+    const store = createProgressStore(() => storage, { debounceMs: 60_000 });
+    const heard: boolean[] = [];
+    store.subscribe((fromOtherTab) => heard.push(fromOtherTab));
+    store.get();
+    store.update(withRead("u/mine"));
+    expect(heard).toEqual([false]);
+    // Another tab saves: read in with this tab's unsaved change on top, then again with nothing unsaved.
+    storage.setItem(PROGRESS_KEY, JSON.stringify(withRead("u/other")(emptyProgress())));
+    store.reload();
+    expect(heard).toEqual([false, true]);
+    store.flush();
+    storage.setItem(PROGRESS_KEY, JSON.stringify(withRead("u/later")(emptyProgress())));
+    store.reload();
+    expect(heard).toEqual([false, true, true]);
+    // A save from another tab found while this tab writes its own change.
+    store.update(withRead("u/mine-again"));
+    storage.setItem(PROGRESS_KEY, JSON.stringify(withRead("u/missed")(emptyProgress())));
+    store.flush();
+    expect(heard).toEqual([false, true, true, false, true]);
+    store.replace(emptyProgress());
+    expect(heard).toEqual([false, true, true, false, true, false]);
+  });
 });
 
 describe("item status", () => {

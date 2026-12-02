@@ -181,11 +181,11 @@ export async function readOwnProgress(uid: string): Promise<ProgressDoc | null> 
 
 type Placement = { classroomId: string; classroomName: string; joinCode: string };
 
-function identityFields(identity: Identity, placement: Placement) {
+function identityFields(identity: Identity, placement: Placement | null) {
+  const fields = { uid: identity.uid, displayName: identity.displayName, email: identity.email };
+  if (!placement) return fields;
   return {
-    uid: identity.uid,
-    displayName: identity.displayName,
-    email: identity.email,
+    ...fields,
     classroomId: placement.classroomId,
     classroomName: placement.classroomName,
     joinCode: placement.joinCode,
@@ -194,11 +194,12 @@ function identityFields(identity: Identity, placement: Placement) {
 
 /**
  * The one way a student writes their own document. Nested maps (like `campaign`) merge, so a patch with one
- * module's row leaves the other modules alone.
+ * module's row leaves the other modules alone. With `placement` null the class isn't sent and the document keeps
+ * the class it has: another tab may have joined a class this tab hasn't heard about.
  */
 export async function saveOwnProgress(
   identity: Identity,
-  placement: Placement,
+  placement: Placement | null,
   patch: Partial<ProgressDoc>,
 ): Promise<void> {
   const sdk = await firebaseSdk();

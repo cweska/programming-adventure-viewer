@@ -31,6 +31,7 @@ import {
   gradeRun,
   initialTheater,
   nextTheaterState,
+  partStatus,
   starterFor,
   type FailedCheck,
 } from "../lib/lesson/progression";
@@ -53,7 +54,7 @@ import { pythonAdapter, PythonTimeoutError, whenPythonReady } from "../lib/langu
 import type { Explanation, LiveSession, RunResult } from "../lib/languages/types";
 import { isStaticExport } from "../lib/site";
 import { cloudEnabled } from "../lib/cloud/config";
-import { flushCloudSaves, queueCampaign, savedCampaign, useCloud } from "../lib/cloud/session";
+import { beforeCloudFlush, flushCloudSaves, queueCampaign, savedCampaign, useCloud } from "../lib/cloud/session";
 import { conversationEvents, gameEvents, stageMoves, type StageEvent, type TheaterState } from "../lib/stage/bridge";
 import { ConsolePanel } from "./ConsolePanel";
 import { ConversationScene, type ConversationScript } from "./ConversationScene";
@@ -633,10 +634,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     const currentStudent = studentRef.current;
     if (!currentStudent) return;
     // A finished lesson stays finished: running its last part again must not tell the class it's back in progress.
-    const status =
-      args.status === "completed" || (completedRef.current && args.lessonId === lessonIdRef.current)
-        ? "completed"
-        : "in_progress";
+    const { status, again } = partStatus(args.status, completedRef.current && args.lessonId === lessonIdRef.current);
     const signature = codeSignature(currentStudent.id, args.lessonId, args.beatId, args.latestCode);
     const committed = await commitProgress(previewRef.current, async () => {
       if (cloudEnabled) {
@@ -657,6 +655,21 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
           beatId: args.beatId,
           status,
           latestCode: args.latestCode,
+        });
+        return;
+      }
+      if (again) {
+        // The code route keeps the lesson finished. Saving "completed" again would email the teacher again.
+        await fetch("/api/progress/code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            studentId: currentStudent.id,
+            moduleId: moduleRef.current.id,
+            lessonId: args.lessonId,
+            beatId: args.beatId,
+            code: args.latestCode,
+          }),
         });
         return;
       }
@@ -746,21 +759,28 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
 
   useEffect(() => {
     // Write anything still waiting when the tab closes, the student switches away, or the player unmounts.
-    function flushAll() {
+    function flushLocal() {
       flushSave();
       flushCode();
-      // Send the class save now too, with the code just queued in it.
+    }
+    function flushAll() {
+      flushLocal();
+      // The tab is going away: send the class save now too, with the code just queued in it.
       if (cloudEnabled) void flushCloudSaves();
     }
     function onVisibility() {
       if (document.visibilityState === "hidden") flushAll();
     }
+    // When the session sends saves at once (tab hidden, sign-out), the typed code goes too, whichever runs first.
+    const stopHook = cloudEnabled ? beforeCloudFlush(flushCode) : () => undefined;
     window.addEventListener("pagehide", flushAll);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      stopHook();
       window.removeEventListener("pagehide", flushAll);
       document.removeEventListener("visibilitychange", onVisibility);
-      flushAll();
+      // Leaving for another page of the site: the code is queued and goes with the next timed save.
+      flushLocal();
     };
   }, []);
 

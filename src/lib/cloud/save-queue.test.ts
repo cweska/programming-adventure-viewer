@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SAVE_GATHER_MS,
   SAVE_INTERVAL_MS,
+  afterSave,
   createSaveQueue,
   keepCompleted,
+  nextCampaignRow,
   sameRow,
+  saveBody,
   type CampaignRowInput,
   type SavePatch,
   type SaveStatus,
@@ -339,5 +342,57 @@ describe("keepCompleted and sameRow", () => {
     expect(sameRow(row("a", "p1", "in_progress", "x"), { ...row("a", "p1", "in_progress", "x") })).toBe(true);
     expect(sameRow(row("a", "p1", "in_progress", "x"), row("a", "p1", "in_progress", "y"))).toBe(false);
     expect(sameRow(row("a", "p1"), row("a", "p1", "completed"))).toBe(false);
+  });
+});
+
+describe("nextCampaignRow", () => {
+  it("keeps a lesson the class has finished finished, while the part and code still update", () => {
+    expect(nextCampaignRow(row("a", "p9", "completed"), row("a", "p9", "in_progress", "x"))).toEqual(
+      row("a", "p9", "completed", "x"),
+    );
+    expect(nextCampaignRow(row("a", "p9", "completed"), row("b", "p1"))).toEqual(row("b", "p1"));
+  });
+
+  it("skips a row the class already has, whatever time it was saved", () => {
+    const known = { ...row("a", "p2", "in_progress", "x"), updatedAt: "2026-12-02T10:00:00.000Z" };
+    expect(nextCampaignRow(known, row("a", "p2", "in_progress", "x"))).toBeNull();
+    // Running the last part of a finished lesson again, with the same code: nothing new for the class.
+    expect(nextCampaignRow(row("a", "p9", "completed", "x"), row("a", "p9", "in_progress", "x"))).toBeNull();
+    expect(nextCampaignRow(null, row("a", "p1"))).toEqual(row("a", "p1"));
+  });
+});
+
+describe("saveBody", () => {
+  const at = "2026-12-02T10:41:00.000Z";
+
+  it("sends the course only when the class copy differs", () => {
+    expect(saveBody({ course: true }, "new", "old", at)).toEqual({ course: true });
+    expect(saveBody({ course: true }, "same", "same", at)).toBeNull();
+    expect(saveBody({}, "new", "old", at)).toBeNull();
+  });
+
+  it("adds every waiting campaign row with the time of the write", () => {
+    const patch = { course: true as const, campaign: { a: row("a", "p2"), b: row("b", "p1", "completed") } };
+    const body = saveBody(patch, "x", "x", at);
+    expect(body).toEqual({
+      course: false,
+      campaign: { a: { ...row("a", "p2"), updatedAt: at }, b: { ...row("b", "p1", "completed"), updatedAt: at } },
+    });
+  });
+});
+
+describe("afterSave", () => {
+  const at = "2026-12-02T10:41:00.000Z";
+
+  it("stamps the rows that went out and keeps a newer row queued during the write", () => {
+    const sent = { a: { ...row("a", "p2"), updatedAt: at }, b: { ...row("b", "p1"), updatedAt: at } };
+    const known = {
+      a: { ...row("a", "p2"), updatedAt: "2026-12-02T10:40:58.000Z" },
+      b: { ...row("b", "p3"), updatedAt: "2026-12-02T10:41:01.000Z" },
+      c: { ...row("c", "p1"), updatedAt: "2026-12-01T09:00:00.000Z" },
+    };
+    expect(afterSave(known, sent)).toEqual({ a: sent.a, b: known.b, c: known.c });
+    expect(afterSave(undefined, sent)).toEqual(sent);
+    expect(afterSave(known, undefined)).toEqual(known);
   });
 });
