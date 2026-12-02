@@ -74,6 +74,31 @@ export function partStatus(asked: PartStatus, lessonFinished: boolean): { status
   return lessonFinished ? { status: "completed", again: true } : { status: "in_progress", again: false };
 }
 
+/**
+ * Whether Continue shows on the part on screen. Only the end of the last lesson has nothing to continue to, once the
+ * lesson is finished: a finished lesson before it continues to the next one. A teacher's mark counts the lesson as
+ * finished on screen, but the student can still finish it themselves. So at the end of a marked last lesson,
+ * Continue shows when the student passed that part themselves, and it tells the class they finished.
+ */
+export function showsContinue(input: {
+  part: Beat | undefined;
+  /** Passed on screen. A mark counts every part as passed. */
+  partPassed: boolean;
+  /** The last part of the last lesson. */
+  endOfModule: boolean;
+  /** The student finished this lesson themselves. */
+  finished: boolean;
+  /** A teacher's mark counts this lesson as done. */
+  marked: boolean;
+  /** The student reached this part and passed it (or it needs no pass) themselves. */
+  ownsPart: boolean;
+}): boolean {
+  const { part } = input;
+  if (!part) return false;
+  if (input.endOfModule && (input.finished || (input.marked && !input.ownsPart))) return false;
+  return !requiresPass(part) || input.partPassed;
+}
+
 export async function commitProgress(
   preview: boolean,
   write: () => Promise<void> | void,

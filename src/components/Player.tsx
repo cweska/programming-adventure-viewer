@@ -9,6 +9,7 @@ import {
   readSave,
   restoreSave,
   saveFrom,
+  saveSignature,
   writeSave,
   type PlaySave,
   type RestoredPlay,
@@ -16,6 +17,7 @@ import {
 import {
   floorMove,
   markedLessons,
+  markTakenBack,
   positionFromSave,
   shouldReport,
   teacherFloor,
@@ -34,7 +36,7 @@ import {
   goBack,
   goForward,
   navigationFromProgress,
-  ownsPart,
+  ownsShownPart,
   partLabel,
   recordEarnedPass,
   recordPass,
@@ -48,6 +50,7 @@ import {
   initialTheater,
   nextTheaterState,
   partStatus,
+  showsContinue,
   starterFor,
   type FailedCheck,
 } from "../lib/lesson/progression";
@@ -186,6 +189,9 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
   // While a mark has moved the student on to a later lesson: the save of the place they got to themselves (kept
   // until they do something in the new lesson), and the marked lesson that let them past.
   const heldRef = useRef<{ save: PlaySave; markedLessonId: string } | null>(null);
+  // The save this tab last wrote (saveSignature). A mark coming or going changes the screen, not the save, so the
+  // tab then leaves the browser's save alone: another tab may have saved newer work since.
+  const lastWrittenRef = useRef("");
 
   const lessons = useMemo(() => lessonsFor(lessonModule, preview), [lessonModule, preview]);
   const lesson = lessons[lessonIndex];
@@ -196,11 +202,16 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
   // The teacher's marks count the lesson on screen as done: it is marked, or a later lesson is.
   const markedOnScreen = !preview && floorIndex >= 0 && floorIndex >= lessonIndex;
   const shownCompleted = lessonCompleted || markedOnScreen;
-  // Only the end of the LAST lesson has nothing to continue to. A finished lesson before it continues to the next.
-  const continueUnlocked =
-    Boolean(beat) &&
-    !(shownCompleted && atEnd && lessonIndex === lessons.length - 1) &&
-    (!requiresPass(beat) || partPassed);
+  const endOfModule = atEnd && lessonIndex === lessons.length - 1;
+  // Only the end of the LAST lesson has nothing to continue to. A marked one still lets the student finish it.
+  const continueUnlocked = showsContinue({
+    part: beat,
+    partPassed,
+    endOfModule,
+    finished: lessonCompleted,
+    marked: markedOnScreen,
+    ownsPart: endOfModule && markedOnScreen && lesson ? canContinueOnOwn(lesson) : true,
+  });
   const partKey = lesson && beat ? `${lesson.id}/${beat.id}` : "";
   const unlocked = partPassed || checksPassed[partKey] === true;
   const partFeatures = beat
@@ -593,8 +604,10 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
 
   // The class now knows this student: show the class's saved place, or tell the class where this browser got to.
   function adoptStudent(session: StudentSession, progress: StoredProgress | null, module: Module, isPreview: boolean) {
-    // Compared and told from the student's own place: any marks go back on afterwards (the teacher marks effect).
-    undoTeacherFloor(module);
+    // Compared and told from the student's own place. A lesson opened in place already saves and tells only that
+    // (playSave, reachedOnOwn), and stays open. A mark that moved the student on to another lesson is undone first,
+    // so the place compared is in the lesson on screen; it goes back on afterwards (the teacher marks effect).
+    if (heldRef.current) undoTeacherFloor(module);
     studentRef.current = session;
     setStudent(session);
     const visible = lessonsFor(module, isPreview);
@@ -692,13 +705,14 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     const visible = lessonsFor(module, false);
     const { lessonIds, moduleMarked } = markedLessons(module.id, marks);
     const floor = teacherFloor(visible, lessonIds, moduleMarked);
-    const marked = floor ? visible.findIndex((item) => item.id === floor.lessonId) : -1;
     setFloorLessonId(floor?.lessonId ?? null);
     // A mark taken back first gives the screen back to the student's own place, then any marks still there apply.
-    const unmarked = (lessonId: string | undefined) =>
-      lessonId !== undefined && marked < visible.findIndex((item) => item.id === lessonId);
-    if (unmarked(heldRef.current?.markedLessonId)) undoTeacherFloor(module);
-    else if (unmarked(earnedRef.current?.lessonId)) closeMarkedLesson(module);
+    const takenBack = markTakenBack(visible, floor, {
+      heldBy: heldRef.current?.markedLessonId,
+      openedLessonId: earnedRef.current?.lessonId,
+    });
+    if (takenBack === "restore") undoTeacherFloor(module);
+    else if (takenBack === "close") closeMarkedLesson(module);
     const move = floorMove(visible, floor, lessonIdRef.current, completedRef.current);
     if (move.kind === "complete") {
       // Already open, from an earlier look at the marks.
@@ -762,8 +776,9 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
 
   // Whether the student can move on from the part on screen without the mark: Continue then tells the class.
   function canContinueOnOwn(current: Lesson): boolean {
-    const own = ownNavigation(current.id);
-    return !own || ownsPart(own.nav, navRef.current.index, own.beats);
+    const earned = earnedRef.current;
+    const opened = earned && earned.lessonId === current.id && current.id === lessonIdRef.current;
+    return ownsShownPart(navRef.current, opened ? earned.parts : null, frontierRef.current, current.beats);
   }
 
   async function joinClass(name: string, codeValue: string, module: Module, isPreview: boolean) {
@@ -890,8 +905,13 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     pendingSaveRef.current = null;
     // The page is reloading after this browser's saves were cleared or moved: writing now would put them back.
     if (browserStorageFrozen()) return;
+    // Nothing the student did changed since this tab's last write (a teacher's mark came or went).
+    const signature = saveSignature(save);
+    if (signature === lastWrittenRef.current) return;
     const storage = browserStorage();
-    setSaveStatus(storage && writeSave(storage, save) ? "saved" : "failed");
+    const written = storage !== null && writeSave(storage, save);
+    if (written) lastWrittenRef.current = signature;
+    setSaveStatus(written ? "saved" : "failed");
   }
 
   function flushCode() {
@@ -1106,14 +1126,17 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
       if (lessonIndex + 1 < lessons.length) moveOnByMark(lessonModule, lessonIndex + 1, false, lesson.id);
       return;
     }
-    writeCompleted(true);
-    await persist({
-      status: "completed",
-      lessonId: lesson.id,
-      beatId: beat.id,
-      latestCode: codeRef.current,
-      index: navRef.current.index,
-    });
+    // A lesson the student already finished: the class knows. Saving "completed" again would email the teacher again.
+    if (!completedRef.current) {
+      writeCompleted(true);
+      await persist({
+        status: "completed",
+        lessonId: lesson.id,
+        beatId: beat.id,
+        latestCode: codeRef.current,
+        index: navRef.current.index,
+      });
+    }
     const nextLessonIndex = lessonIndex + 1;
     if (nextLessonIndex < lessons.length) {
       const nextLesson = lessons[nextLessonIndex];

@@ -7,6 +7,7 @@ import {
   restoreSave,
   saveFrom,
   saveKey,
+  saveSignature,
   writeSave,
   type PlaySave,
 } from "./autosave";
@@ -152,6 +153,18 @@ describe("autosave", () => {
     expect(parseSave(JSON.stringify({ ...save, version: 2 }), emberkeepModule.id)).toBeNull();
     expect(parseSave(JSON.stringify({ ...save, moduleId: "other" }), emberkeepModule.id)).toBeNull();
     expect(parseSave(null, emberkeepModule.id)).toBeNull();
+  });
+
+  it("tells saves of the same play apart from saves of different play, whenever they were made", () => {
+    const input = { moduleId: emberkeepModule.id, lesson, nav: playToPartThree(), completed: false, frontier: 2 };
+    const first = saveFrom({ ...input, savedAt: "2026-11-02T10:00:00.000Z" });
+    const later = saveFrom({ ...input, savedAt: "2026-11-02T10:05:00.000Z" });
+    expect(saveSignature(later)).toBe(saveSignature(first));
+    expect(saveSignature(saveFrom({ ...input, nav: setPartCode(input.nav, 2, "# new\n") }))).not.toBe(
+      saveSignature(first),
+    );
+    expect(saveSignature(saveFrom({ ...input, frontier: 3 }))).not.toBe(saveSignature(first));
+    expect(saveSignature(saveFrom({ ...input, completed: true }))).not.toBe(saveSignature(first));
   });
 
   it("reports a failed write instead of throwing", () => {

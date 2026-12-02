@@ -83,6 +83,16 @@ export function readSave(storage: KeyValueStorage, moduleId: string): PlaySave |
   }
 }
 
+/**
+ * A save without the time it was made. Two saves with the same signature hold the same play, so a tab whose play
+ * didn't change (only a teacher's mark came or went) can leave the browser's save alone: another tab may have
+ * written newer work since.
+ */
+export function saveSignature(save: PlaySave): string {
+  const { savedAt: _savedAt, ...play } = save;
+  return JSON.stringify(play);
+}
+
 export function writeSave(storage: KeyValueStorage, save: PlaySave): boolean {
   try {
     storage.setItem(saveKey(save.moduleId), JSON.stringify(save));

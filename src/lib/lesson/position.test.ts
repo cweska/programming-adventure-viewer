@@ -18,6 +18,7 @@ import {
   floorMove,
   isAhead,
   markedLessons,
+  markTakenBack,
   outlineLessons,
   positionFromSave,
   saveHasWork,
@@ -393,6 +394,60 @@ describe("floorMove", () => {
       lessonIndex: 2,
       atEnd: true,
     });
+  });
+});
+
+describe("markTakenBack", () => {
+  const floorAt = (...lessonIds: string[]) => teacherFloor(threeLessons, lessonIds);
+  const openAt = (lessonIndex: number, atEnd: boolean) => ({ kind: "open", lessonIndex, atEnd });
+
+  it("locks a lesson opened in place back up once nothing counts it as done", () => {
+    const opened = { openedLessonId: "two" };
+    expect(markTakenBack(threeLessons, null, opened)).toBe("close");
+    expect(markTakenBack(threeLessons, floorAt("one"), opened)).toBe("close");
+    expect(markTakenBack(threeLessons, floorAt("two"), opened)).toBe("none");
+    // A mark on a later lesson still counts this one as done (and floorMove then moves the student on).
+    expect(markTakenBack(threeLessons, floorAt("three"), opened)).toBe("none");
+    expect(floorMove(threeLessons, floorAt("three"), "two", false)).toEqual(openAt(2, true));
+    expect(markTakenBack(threeLessons, null, {})).toBe("none");
+  });
+
+  it("gives the student their own place back when the floor moves back to an earlier lesson", () => {
+    // "two" was marked while the student was in "one": they were moved on to "three", with their place held.
+    expect(floorMove(threeLessons, floorAt("two"), "one", false)).toEqual(openAt(2, false));
+    const opened = { heldBy: "two" };
+    expect(markTakenBack(threeLessons, floorAt("one", "two"), opened)).toBe("none");
+    // The teacher takes back "two" but "one" stays marked: back to "one", which then opens in place.
+    expect(markTakenBack(threeLessons, floorAt("one"), opened)).toBe("restore");
+    expect(floorMove(threeLessons, floorAt("one"), "one", false)).toEqual({ kind: "complete" });
+    expect(markTakenBack(threeLessons, null, opened)).toBe("restore");
+  });
+
+  it("opens the start of the lesson after a marked one when a module mark goes but that lesson mark stays", () => {
+    // A module mark while the student is in "one": the last lesson opens at its end, held and opened by the mark.
+    const floor = teacherFloor(threeLessons, ["two"], true);
+    expect(floorMove(threeLessons, floor, "one", false)).toEqual(openAt(2, true));
+    const opened = { heldBy: "three", openedLessonId: "three" };
+    expect(markTakenBack(threeLessons, floor, opened)).toBe("none");
+    // The module mark goes, "two" stays: the student's place in "one" comes back, then they go on to "three".
+    expect(markTakenBack(threeLessons, floorAt("two"), opened)).toBe("restore");
+    expect(floorMove(threeLessons, floorAt("two"), "one", false)).toEqual(openAt(2, false));
+  });
+
+  it("brings back the held save after Continue past a lesson only the mark finished", () => {
+    // "two" opened in place by its mark; Continue from its end (not the student's own) opens "three", holding "two".
+    expect(floorMove(threeLessons, floorAt("two"), "two", false)).toEqual({ kind: "complete" });
+    const held = { heldBy: "two" };
+    expect(markTakenBack(threeLessons, floorAt("two"), held)).toBe("none");
+    expect(floorMove(threeLessons, floorAt("two"), "three", false)).toEqual({ kind: "none" });
+    expect(markTakenBack(threeLessons, null, held)).toBe("restore");
+    // The held save is the student's own place in "two": restoring it gives back what they did, no more.
+    const own = passTo(3);
+    const kept = save(earnedNavigation(completeNavigation(own, parts), earnedParts(own), 3, parts), 3);
+    expect(positionFromSave(kept, lessons)).toEqual(positionFromSave(save(own, 3), lessons));
+    // A lesson the mark opened later, in the lesson the student was moved to, goes first when only its mark goes.
+    expect(markTakenBack(threeLessons, floorAt("two"), { heldBy: "two", openedLessonId: "three" })).toBe("close");
+    expect(markTakenBack(threeLessons, floorAt("one"), { heldBy: "two", openedLessonId: "three" })).toBe("restore");
   });
 });
 

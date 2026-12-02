@@ -219,3 +219,26 @@ export function floorMove(
     ? { kind: "open", lessonIndex: marked + 1, atEnd: false }
     : { kind: "open", lessonIndex: marked, atEnd: true };
 }
+
+/**
+ * What the Player takes back when the teacher's marks change (an Undo, or the furthest mark is now an earlier
+ * lesson). A floor on a lesson still counts the lessons before it as done.
+ * - "restore": a mark moved the student on past lesson `heldBy`, and it isn't counted as done any more: the place
+ *   the student got to themselves opens again;
+ * - "close": a mark opened lesson `openedLessonId` on screen, and it isn't counted as done any more: it locks back
+ *   to what the student passed and opened themselves;
+ * - "none": everything a mark opened is still marked.
+ * After that the Player works out the floor's move (floorMove) from wherever the student is then.
+ */
+export function markTakenBack(
+  lessons: ReadonlyArray<LessonOutline>,
+  floor: TeacherFloor | null,
+  opened: { heldBy?: string; openedLessonId?: string },
+): "none" | "restore" | "close" {
+  const marked = floor ? lessons.findIndex((lesson) => lesson.id === floor.lessonId) : -1;
+  const unmarked = (lessonId: string | undefined) =>
+    lessonId !== undefined && marked < lessons.findIndex((lesson) => lesson.id === lessonId);
+  if (unmarked(opened.heldBy)) return "restore";
+  if (unmarked(opened.openedLessonId)) return "close";
+  return "none";
+}

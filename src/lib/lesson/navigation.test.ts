@@ -12,6 +12,7 @@ import {
   navigationFromProgress,
   navigationFromSave,
   ownsPart,
+  ownsShownPart,
   partLabel,
   recordEarnedPass,
   recordPass,
@@ -189,5 +190,23 @@ describe("a lesson a teacher marked complete", () => {
     expect(parts[4]?.activity).toBeUndefined();
     expect(ownsPart({ ...earned, unlocked: 4 }, 4, parts)).toBe(true);
     expect(ownsPart(completeNavigation(own, parts), parts.length - 1, parts)).toBe(true);
+  });
+
+  it("lets the student finish the last part themselves, but not by going Forward to it", () => {
+    const last = parts.length - 1;
+    expect(requiresPass(parts[last])).toBe(true);
+    // Everything up to the last part passed by the student, who is on it now.
+    let own = createPartNavigation(parts);
+    while (own.index < last) own = goForward(recordPass(own, parts), parts);
+    const shown = completeNavigation(own, parts);
+    expect(ownsShownPart(shown, earnedParts(own), last, parts)).toBe(false);
+    expect(ownsShownPart(shown, recordEarnedPass(earnedParts(own), last, parts), last, parts)).toBe(true);
+    // Forward through the mark to the last part, then a pass there, is the student's own work too.
+    const early = ownPlay();
+    const atEnd = { ...completeNavigation(early, parts), index: last };
+    expect(ownsShownPart(atEnd, earnedParts(early), 3, parts)).toBe(false);
+    expect(ownsShownPart(atEnd, recordEarnedPass(earnedParts(early), last, parts), 3, parts)).toBe(true);
+    // No mark opened the lesson: all of it is the student's.
+    expect(ownsShownPart(atEnd, null, 3, parts)).toBe(true);
   });
 });

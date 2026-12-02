@@ -7,6 +7,7 @@ import {
   gradeRun,
   nextTheaterState,
   partStatus,
+  showsContinue,
   visibleLessons,
 } from "./progression";
 
@@ -98,6 +99,32 @@ describe("progression", () => {
     // Finishing the lesson is news, whether or not this browser thought it was finished already.
     expect(partStatus("completed", false)).toEqual({ status: "completed", again: false });
     expect(partStatus("completed", true)).toEqual({ status: "completed", again: false });
+  });
+
+  it("shows Continue on a passed part, and at the end only when there is somewhere to go or something to tell", () => {
+    const base = { partPassed: false, endOfModule: false, finished: false, marked: false, ownsPart: true };
+    expect(showsContinue({ ...base, part: undefined })).toBe(false);
+    expect(showsContinue({ ...base, part: story })).toBe(true);
+    expect(showsContinue({ ...base, part: challenge })).toBe(false);
+    expect(showsContinue({ ...base, part: challenge, partPassed: true })).toBe(true);
+    // A finished lesson that isn't the last one continues to the next.
+    expect(showsContinue({ ...base, part: challenge, partPassed: true, finished: true })).toBe(true);
+    // The end of the last lesson, finished: nothing to continue to.
+    const end = { ...base, part: challenge, partPassed: true, endOfModule: true };
+    expect(showsContinue({ ...end, finished: true })).toBe(false);
+    expect(showsContinue(end)).toBe(true);
+  });
+
+  it("lets a student finish a marked last lesson themselves, once they passed its last part", () => {
+    const end = { part: challenge, partPassed: true, endOfModule: true, finished: false, marked: true };
+    // The mark counts the part as passed on screen, but the student didn't pass it (or didn't get there).
+    expect(showsContinue({ ...end, ownsPart: false })).toBe(false);
+    // They passed it themselves: Continue tells the class they finished.
+    expect(showsContinue({ ...end, ownsPart: true })).toBe(true);
+    // And once they did, the end is the end.
+    expect(showsContinue({ ...end, ownsPart: true, finished: true })).toBe(false);
+    // Before the end, the mark lets them go on as usual.
+    expect(showsContinue({ ...end, endOfModule: false, ownsPart: false })).toBe(true);
   });
 
   it("shows published lessons in order", () => {

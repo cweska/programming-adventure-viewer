@@ -163,3 +163,17 @@ export function ownsPart(state: PartNavigation, index: number, parts: Beat[]): b
   if (!part || index > state.unlocked) return false;
   return !requiresPass(part) || state.passed[index] === true;
 }
+
+/**
+ * True when the student can move on from the part on screen on their own. `earned` is what they did themselves
+ * while a mark has opened the lesson (null when no mark opened it: then all of it is theirs).
+ */
+export function ownsShownPart(
+  shown: PartNavigation,
+  earned: EarnedParts | null,
+  frontier: number,
+  parts: Beat[],
+): boolean {
+  if (!earned) return true;
+  return ownsPart(earnedNavigation(shown, earned, frontier, parts), shown.index, parts);
+}
