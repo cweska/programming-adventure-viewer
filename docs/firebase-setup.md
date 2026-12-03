@@ -158,6 +158,9 @@ A browser keeps one student's progress.
   they had signed out anyway and nothing was saved to their class copy since, the set-aside work is the newest, so
   its code and choices win. Otherwise their class copy is newer (they went on working somewhere else): it keeps its
   code and choices, and the set-aside work only adds what the class copy is missing.
+- Signing out of this site doesn't sign the student out of Google. On a shared computer, the next student's
+  "Sign in with Google" can list the last student's account, and picking it needs no password. Have students
+  also sign out of Google when they finish (or use a guest window), so no one signs in as someone else.
 
 ## Marking work complete
 
