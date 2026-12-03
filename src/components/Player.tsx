@@ -9,7 +9,7 @@ import {
   restoreSave,
   saveFrom,
   saveSignature,
-  writeSave,
+  writeChangedSave,
   type PlaySave,
   type RestoredPlay,
 } from "../lib/lesson/autosave";
@@ -190,8 +190,8 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
   // While a mark has moved the student on to a later lesson: the save of the place they got to themselves (kept
   // until they do something in the new lesson), and the marked lesson that let them past.
   const heldRef = useRef<{ save: PlaySave; markedLessonId: string } | null>(null);
-  // The save this tab last wrote (saveSignature). A mark coming or going changes the screen, not the save, so the
-  // tab then leaves the browser's save alone: another tab may have saved newer work since.
+  // The save this tab last wrote or opened (saveSignature). A mark coming or going changes the screen, not the save,
+  // so the tab then leaves the browser's save alone: another tab may have saved newer work since.
   const lastWrittenRef = useRef("");
 
   const lessons = useMemo(() => lessonsFor(lessonModule, preview), [lessonModule, preview]);
@@ -908,13 +908,11 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     pendingSaveRef.current = null;
     // The page is reloading after this browser's saves were cleared or moved: writing now would put them back.
     if (browserStorageFrozen()) return;
-    // Nothing the student did changed since this tab's last write (a teacher's mark came or went).
-    const signature = saveSignature(save);
-    if (signature === lastWrittenRef.current) return;
-    const storage = browserStorage();
-    const written = storage !== null && writeSave(storage, save);
-    if (written) lastWrittenRef.current = signature;
-    setSaveStatus(written ? "saved" : "failed");
+    // When nothing the student did changed since this tab's last write or the save it opened (a teacher's mark came
+    // or went, or the page was just reloaded), the save is not written again, but it is still saved.
+    const written = writeChangedSave(browserStorage(), save, lastWrittenRef.current);
+    if (written !== null) lastWrittenRef.current = written;
+    setSaveStatus(written !== null ? "saved" : "failed");
   }
 
   function flushCode() {

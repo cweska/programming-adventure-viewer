@@ -102,6 +102,18 @@ export function writeSave(storage: KeyValueStorage, save: PlaySave): boolean {
   }
 }
 
+/**
+ * Writes the save, unless it holds the same play as `lastWritten` (the signature of the save this tab last wrote or
+ * opened). That save is already on this computer, so it is left alone: its time stays when the student last did
+ * something, and another tab may have saved newer work since. Either way the play is saved. Returns the signature
+ * this tab has now written, or null when the browser would not save it.
+ */
+export function writeChangedSave(storage: KeyValueStorage | null, save: PlaySave, lastWritten: string): string | null {
+  const signature = saveSignature(save);
+  if (signature === lastWritten) return signature;
+  return storage !== null && writeSave(storage, save) ? signature : null;
+}
+
 export function browserStorage(): KeyValueStorage | null {
   try {
     return typeof window === "undefined" ? null : window.localStorage;

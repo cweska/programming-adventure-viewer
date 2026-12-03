@@ -8,6 +8,7 @@ import {
   saveFrom,
   saveKey,
   saveSignature,
+  writeChangedSave,
   writeSave,
   type PlaySave,
 } from "./autosave";
@@ -167,6 +168,32 @@ describe("autosave", () => {
     expect(saveSignature(saveFrom({ ...input, completed: true }))).not.toBe(saveSignature(first));
   });
 
+  it("counts a save already on this computer as saved, without writing it again", () => {
+    const storage = memoryStorage();
+    const input = { moduleId: emberkeepModule.id, lesson, nav: playToPartThree(), completed: false, frontier: 2 };
+    const opened = saveFrom({ ...input, savedAt: "2026-11-02T10:00:00.000Z" });
+    writeSave(storage, opened);
+
+    // The page reloads and opens this save; the next autosave holds the same play, made later.
+    const reloaded = saveFrom({ ...input, savedAt: "2026-11-02T10:05:00.000Z" });
+    expect(writeChangedSave(storage, reloaded, saveSignature(opened))).toBe(saveSignature(opened));
+    expect(readSave(storage, emberkeepModule.id)?.savedAt).toBe("2026-11-02T10:00:00.000Z");
+
+    // New work is written, and its signature becomes the one to compare with next.
+    const typed = saveFrom({
+      ...input,
+      nav: setPartCode(input.nav, 2, "# more\n"),
+      savedAt: "2026-11-02T10:06:00.000Z",
+    });
+    expect(writeChangedSave(storage, typed, saveSignature(opened))).toBe(saveSignature(typed));
+    expect(readSave(storage, emberkeepModule.id)).toEqual(typed);
+
+    // A tab that has written nothing yet always writes.
+    const fresh = memoryStorage();
+    expect(writeChangedSave(fresh, opened, "")).toBe(saveSignature(opened));
+    expect(readSave(fresh, emberkeepModule.id)).toEqual(opened);
+  });
+
   it("reports a failed write instead of throwing", () => {
     const full: KeyValueStorage = {
       getItem: () => null,
@@ -182,6 +209,8 @@ describe("autosave", () => {
       frontier: 0,
     });
     expect(writeSave(full, save)).toBe(false);
+    expect(writeChangedSave(full, save, "")).toBeNull();
+    expect(writeChangedSave(null, save, "")).toBeNull();
     const broken: KeyValueStorage = {
       getItem: () => {
         throw new Error("SecurityError");
