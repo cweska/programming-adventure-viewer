@@ -23,7 +23,7 @@ import {
 } from "./mark-tree";
 import { reportRows, type ReportRow } from "./report";
 
-const mark = { at: "2026-12-02T15:00:00.000Z", by: "carter.weska@school.org", byName: "Mr. Weska" };
+const mark = { at: "2026-12-02T15:00:00.000Z", by: "t.lee@school.org", byName: "Mr. Lee" };
 
 const units: ProgressUnit[] = [
   {
@@ -104,14 +104,14 @@ describe("courseTree", () => {
       "hello: open 1 of 2 done (1 marked)",
       "hello/print: covered Done (tasks marked)",
       "hello/print/a: earned Done",
-      "hello/print/b: marked by carter.weska@school.org",
+      "hello/print/b: marked by t.lee@school.org",
     ]);
   });
 
   it("covers every core item and its tasks with a unit mark, but not optional items", () => {
     const tree = courseTree(units, started, { hello: mark });
     expect(flat(tree)).toEqual([
-      "hello: marked by carter.weska@school.org",
+      "hello: marked by t.lee@school.org",
       "hello/print: covered Marked with the whole unit",
       "hello/print/a: earned Done",
       "hello/print/b: covered Marked with the whole unit",
@@ -124,7 +124,7 @@ describe("courseTree", () => {
   it("covers a lesson's tasks with the item's mark", () => {
     const marks: CourseMarks = { "hello/print": mark };
     const lines = flat(courseTree(units, started, marks));
-    expect(lines).toContain("hello/print: marked by carter.weska@school.org");
+    expect(lines).toContain("hello/print: marked by t.lee@school.org");
     expect(lines).toContain("hello/print/b: covered Marked with the whole item");
     expect(lines[0]).toBe("hello: open 1 of 2 done (1 marked)");
   });
@@ -146,7 +146,7 @@ describe("courseTree", () => {
     expect(lines).toEqual([
       "ready: covered Done (2 marked)",
       "ready/part-a-questions: covered Marked with its form",
-      "ready/part-a: marked by carter.weska@school.org",
+      "ready/part-a: marked by t.lee@school.org",
     ]);
     expect(bulkPartChoices("course:ready", [ready], modules).map((choice) => choice.value)).toEqual([
       "",
@@ -216,11 +216,11 @@ describe("campaignTree", () => {
       "keep: covered Done (last lesson marked)",
       "keep/l1: earned Done",
       "keep/l2: covered Marked with a later lesson",
-      "keep/l3: marked by carter.weska@school.org",
+      "keep/l3: marked by t.lee@school.org",
     ]);
     expect(flat(campaignTree(modules, undefined, { "keep/l2": mark }))[0]).toBe("keep: open Lesson 2 of 3 done (marked)");
     expect(flat(campaignTree(modules, { keep: row }, { keep: mark }))).toEqual([
-      "keep: marked by carter.weska@school.org",
+      "keep: marked by t.lee@school.org",
       "keep/l1: earned Done",
       "keep/l2: covered Marked with the whole module",
       "keep/l3: covered Marked with the whole module",
@@ -245,13 +245,13 @@ describe("campaignTree", () => {
     expect(flat(campaignTree(modules, { keep: inL3 }, { "keep/l2": mark }))).toEqual([
       "keep: open Lesson 3 of 3 · The road",
       "keep/l1: earned Done",
-      "keep/l2: marked by carter.weska@school.org",
+      "keep/l2: marked by t.lee@school.org",
       "keep/l3: open In progress · part 1 of 2",
     ]);
     // A module mark opened the end of the last lesson, and she passed it.
     const finished = { ...inL3, beatId: "g", status: "completed" as const };
     expect(flat(campaignTree(modules, { keep: finished }, { keep: mark }))).toEqual([
-      "keep: marked by carter.weska@school.org",
+      "keep: marked by t.lee@school.org",
       "keep/l1: earned Done",
       "keep/l2: earned Done",
       "keep/l3: earned Done",
@@ -288,7 +288,7 @@ describe("one student's tree, from the report", () => {
     const [row] = reportRows([doc], units, modules, adjustments);
     const tree = markTree(row, units, modules);
     expect(flat(tree.course)[2]).toBe("hello/print/a: earned Done");
-    expect(flat(tree.campaign)[0]).toBe("keep: marked by carter.weska@school.org");
+    expect(flat(tree.campaign)[0]).toBe("keep: marked by t.lee@school.org");
   });
 });
 
@@ -386,9 +386,9 @@ describe("labels", () => {
   });
 
   it("says who marked it and on what day", () => {
-    expect(markedByText(mark, "en-US")).toBe("Marked by Mr. Weska · Dec 2");
-    expect(markedByText({ at: mark.at, by: mark.by }, "en-US")).toBe("Marked by carter.weska@school.org · Dec 2");
-    expect(markedByText({ at: "soon", by: mark.by }, "en-US")).toBe("Marked by carter.weska@school.org · soon");
+    expect(markedByText(mark, "en-US")).toBe("Marked by Mr. Lee · Dec 2");
+    expect(markedByText({ at: mark.at, by: mark.by }, "en-US")).toBe("Marked by t.lee@school.org · Dec 2");
+    expect(markedByText({ at: "soon", by: mark.by }, "en-US")).toBe("Marked by t.lee@school.org · soon");
   });
 });
 

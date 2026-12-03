@@ -14,7 +14,7 @@ import {
 } from "./marking";
 
 const at = "2026-12-02T15:00:00.000Z";
-const mark = { at, by: "carter.weska@school.org", byName: "Mr. Weska" };
+const mark = { at, by: "t.lee@school.org", byName: "Mr. Lee" };
 
 describe("loadTickets", () => {
   it("lets only the newest load's answer through, whichever answer comes back first", () => {
@@ -34,8 +34,8 @@ describe("loadTickets", () => {
 
 describe("teacherMark", () => {
   it("is made by the teacher's lower-case email, with their name when it says more", () => {
-    expect(teacherMark({ email: " Carter.Weska@School.org ", displayName: " Mr. Weska " }, at)).toEqual(mark);
-    expect(teacherMark({ email: "carter.weska@school.org" }, at)).toEqual({ at, by: "carter.weska@school.org" });
+    expect(teacherMark({ email: " T.Lee@School.org ", displayName: " Mr. Lee " }, at)).toEqual(mark);
+    expect(teacherMark({ email: "t.lee@school.org" }, at)).toEqual({ at, by: "t.lee@school.org" });
     expect(teacherMark({ email: "t@school.org", displayName: "t@school.org" }, at)).toEqual({ at, by: "t@school.org" });
     expect(teacherMark({ email: "t@school.org", displayName: "x".repeat(300) }, at).byName).toHaveLength(100);
   });

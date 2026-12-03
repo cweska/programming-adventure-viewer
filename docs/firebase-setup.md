@@ -44,7 +44,9 @@ project: deploying these rules there would replace that app's rules.
    turn **Email/Password** off, and delete any users ending in `@students.invalid` in *Authentication > Users*.
    Also delete any `roster*.csv` and `logins*.csv` files the old student script used, above all any in this
    repository's folder: they hold students' names and passwords, and the repository no longer ignores them.
-4. **Allow the site.** *Authentication > Settings > Authorized domains > Add domain*: `cweska.github.io`.
+4. **Allow the site.** *Authentication > Settings > Authorized domains > Add domain*: `cweska.github.io`. Keep the
+   list to `localhost`, the project's own two domains (`…firebaseapp.com` and `…web.app`) and `cweska.github.io`, and
+   remove anything else.
 5. **Make Firestore.** *Firestore Database > Create database*, production mode, a US region (for example
    `us-central1`).
 6. **Deploy the rules.** On a computer with Node:
@@ -66,7 +68,7 @@ project: deploying these rules there would replace that app's rules.
    still gets through, but the record is lost.) Teacher marks need the new rules too: until they are deployed,
    students see no marks, and their own work is not affected.
 7. **Make yourself the teacher.** *Firestore Database > Start collection*: collection `admins`, document ID your
-   school email in lower case (`carter.weska@cottonwoodclassical.org`), one field such as `name` = your name.
+   school email in lower case (`you@cottonwoodclassical.org`), one field such as `name` = your name.
    Add another document for any other teacher.
 8. **Give the settings to GitHub Pages.** GitHub > this repository > *Settings > Secrets and variables > Actions >
    Variables > New repository variable*, four times:
@@ -79,7 +81,20 @@ project: deploying these rules there would replace that app's rules.
    | `FIREBASE_APP_ID` | `appId` from step 2 |
 
    Then run the **Pages** workflow again (*Actions > Pages > Run workflow*) or merge to `main`.
-9. **Make a class.** Open the site, sign in with your school account, open **Teacher view**, and make a class with a
+9. **Lock the project down.** The rules already keep the data safe; these steps limit what anyone else can do with
+   the project's public settings.
+   - **Let the API key work only from this site.**
+     [Google Cloud console > Credentials](https://console.cloud.google.com/apis/credentials) (pick the project) >
+     *Browser key (auto created by Firebase)* > *Application restrictions: Websites*. Add
+     `https://cweska.github.io/*` and `https://YOUR_PROJECT_ID.firebaseapp.com/*` (Google sign-in's window opens
+     there), plus `http://localhost:3000/*` if you run the site on your own computer. Leave *API restrictions* as
+     Firebase set them. Then sign in on the site once to check that sign-in and saving still work.
+   - **Turn on delete protection** for the database, so no one can delete it by mistake:
+     `gcloud firestore databases update --database='(default)' --delete-protection --project YOUR_PROJECT_ID`.
+   - **Stay on the free Spark plan.** It has no billing, so no one can run up a bill. The worst that can happen is
+     that saves to the class stop for the rest of the day, while students' work keeps saving on their computers. If
+     you ever move to the Blaze plan, set a budget alert first (*Google Cloud console > Billing > Budgets & alerts*).
+10. **Make a class.** Open the site, sign in with your school account, open **Teacher view**, and make a class with a
    join code (for example `EMBER8`). Put the code on the board.
 
 ### If students' Google sign-in is blocked

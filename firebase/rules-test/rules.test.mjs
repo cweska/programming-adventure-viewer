@@ -32,7 +32,7 @@ const outsider = { email: "someone@gmail.com", email_verified: true };
 const selfMade = { email: "fake@students.invalid", email_verified: false };
 // A school address that Google hasn't checked isn't proof of anything.
 const unverified = { email: school("ben"), email_verified: false };
-const teacher = { email: school("carter.weska"), email_verified: true };
+const teacher = { email: school("t.lee"), email_verified: true };
 
 function own(uid, token, patch = {}) {
   return {
@@ -201,7 +201,7 @@ describe("the teacher", () => {
 });
 
 describe("teacher marks (adjustments)", () => {
-  const mark = { at: "2026-12-02T10:41:00.000Z", by: teacher.email, byName: "Mr. Weska" };
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: teacher.email, byName: "Mr. Lee" };
   // A mark's key is a course path ("unit/item/exercise") or a campaign path ("module/lesson"), "/" and all.
   const marks = (patch = {}) => ({
     uid: "ava",

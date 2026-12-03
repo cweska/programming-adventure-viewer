@@ -1207,7 +1207,7 @@ describe("teacher marks", () => {
     vi.unstubAllGlobals();
   });
 
-  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org", byName: "Mr. Weska" };
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "t.lee@school.org", byName: "Mr. Lee" };
   const teacherDoc: AdjustmentsDoc = {
     uid: "uid-ben",
     course: { "unit-1": mark, "unit-1/hello/two": mark, "not a path!": mark },
@@ -1293,7 +1293,7 @@ describe("teacher marks", () => {
     const m = await load();
     m.session.startCloud();
     await settle();
-    auth.listener?.({ uid: "t", email: "carter.weska@gmail.com", displayName: "Carter", student: false, teacher: true });
+    auth.listener?.({ uid: "t", email: "t.lee@gmail.com", displayName: "T. Lee", student: false, teacher: true });
     await settle();
     expect(m.session.cloudState().status).toBe("signed-in");
     expect(m.client.watchAdjustments).not.toHaveBeenCalled();

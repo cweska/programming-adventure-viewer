@@ -127,7 +127,7 @@ describe("teacher marks", () => {
     store.snapshot = null;
   });
 
-  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org" };
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "t.lee@school.org" };
 
   it("stores a mark's key as it is, '/' and all (the rules tests show Firestore takes it)", () => {
     const keys = ["hello-world", "hello-world/first-words", "hello-world/first-words/say-hello", "emberkeep/lesson"];
@@ -165,9 +165,9 @@ describe("a teacher's marks", () => {
     store.docs = [];
   });
 
-  const teacher = { email: "Carter.Weska@School.org", displayName: "Mr. Weska" };
+  const teacher = { email: "T.Lee@School.org", displayName: "Mr. Lee" };
   const at = "2026-12-02T15:00:00.000Z";
-  const mark = { at, by: "carter.weska@school.org", byName: "Mr. Weska" };
+  const mark = { at, by: "t.lee@school.org", byName: "Mr. Lee" };
 
   it("writes each student's marks in one merge, MARK_BATCH_SIZE students to a batch", async () => {
     vi.stubGlobal("window", {});
@@ -196,7 +196,7 @@ describe("a teacher's marks", () => {
       uid: "s0",
       course: { "hello-world/first-words": mark, "hello-world/first-words/say-hello": mark },
       updatedAt: at,
-      updatedBy: "carter.weska@school.org",
+      updatedBy: "t.lee@school.org",
     });
     expect(store.setDoc).not.toHaveBeenCalled();
   });
@@ -234,7 +234,7 @@ describe("a teacher's marks", () => {
     expect(fields).toMatchObject({
       uid: "uid-ben",
       course: { "hello-world/first-words/say-hello": DELETE },
-      updatedBy: "carter.weska@school.org",
+      updatedBy: "t.lee@school.org",
     });
     expect(Object.keys(fields as object).sort()).toEqual(["course", "uid", "updatedAt", "updatedBy"]);
   });

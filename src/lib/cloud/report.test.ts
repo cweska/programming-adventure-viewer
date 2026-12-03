@@ -78,7 +78,7 @@ describe("reportRows and reportCsv", () => {
   });
 });
 
-const mark = { at: "2026-12-02T15:00:00.000Z", by: "carter.weska@school.org", byName: "Mr. Weska" };
+const mark = { at: "2026-12-02T15:00:00.000Z", by: "t.lee@school.org", byName: "Mr. Lee" };
 
 function marksFor(uid: string, extra: Partial<AdjustmentsDoc>): AdjustmentsDoc {
   return { uid, updatedAt: mark.at, updatedBy: mark.by, ...extra };

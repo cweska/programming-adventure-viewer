@@ -329,7 +329,7 @@ describe("site request 1: the parallel forms lock until Part 1 A and Mar'tu's no
 });
 
 describe("teacher marks in the Readiness Check", () => {
-  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org" };
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "t.lee@school.org" };
   const marks = (...paths: string[]) => normalizeMarks(Object.fromEntries(paths.map((path) => [path, mark])));
   const statusWith = (progress: CourseProgress, id: string, marked: ReturnType<typeof marks>) => itemStatus(U, item(id), progress, items, marked);
 

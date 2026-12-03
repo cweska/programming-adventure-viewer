@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -104,5 +104,16 @@ describe("the one school-domain setting", () => {
       }
     }
     expect(readFileSync(rules, "utf8")).toBe(before);
+  });
+});
+
+describe("the public setup guide", () => {
+  it("shows no one's real school email, only the you@ placeholder", () => {
+    const docs = path.join(ROOT, "docs");
+    const atSchool = new RegExp(`[A-Za-z0-9._%+-]+@${SCHOOL_DOMAIN.replace(/\./g, "\\.")}`, "gi");
+    for (const name of readdirSync(docs).filter((file) => file.endsWith(".md"))) {
+      const found = readFileSync(path.join(docs, name), "utf8").match(atSchool) ?? [];
+      expect(found.filter((email) => email.toLowerCase() !== `you@${SCHOOL_DOMAIN}`), name).toEqual([]);
+    }
   });
 });

@@ -22,7 +22,7 @@ import {
 
 const ava: Account = { sub: "google-ava", email: school("ava.reyes"), name: "Ava Reyes" };
 const ben: Account = { sub: "google-ben", email: school("ben.kim"), name: "Ben Kim" };
-const teacher: Account = { sub: "google-carter", email: school("carter.weska"), name: "Carter Weska" };
+const teacher: Account = { sub: "google-lee", email: school("t.lee"), name: "T. Lee" };
 
 const CLASS = { id: "c1", name: "Tech 3", code: "EMBER3" };
 

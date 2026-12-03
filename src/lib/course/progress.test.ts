@@ -452,7 +452,7 @@ describe("unit progress", () => {
 
 describe("teacher marks", () => {
   const [lesson, quiz, project, challenge, article, , quickCheck] = unit.items;
-  const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org" };
+  const mark = { at: "2026-12-02T10:41:00.000Z", by: "t.lee@school.org" };
   const marks = (...paths: string[]) => normalizeMarks(Object.fromEntries(paths.map((path) => [path, mark])));
 
   it("an item mark makes the item done, and nothing else", () => {

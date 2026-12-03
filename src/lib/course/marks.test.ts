@@ -12,7 +12,7 @@ import {
   taskMark,
 } from "./marks";
 
-const mark = { at: "2026-12-02T10:41:00.000Z", by: "carter.weska@school.org", byName: "Mr. Weska" };
+const mark = { at: "2026-12-02T10:41:00.000Z", by: "t.lee@school.org", byName: "Mr. Lee" };
 
 describe("mark paths", () => {
   it("are the course's own keys: a unit, an item, or one of a lesson's tasks", () => {
