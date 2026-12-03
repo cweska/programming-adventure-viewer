@@ -15,6 +15,7 @@ import {
   type PartNavigation,
 } from "./navigation";
 import {
+  classPlaceWins,
   floorMove,
   isAhead,
   markedLessons,
@@ -214,6 +215,46 @@ describe("saveHasWork", () => {
     // Passes and code for parts that are gone don't count either.
     const opened = save(createPartNavigation(parts), 0);
     expect(saveHasWork({ ...opened, passed: ["gone"], code: { gone: "x" } }, lessons)).toBe(false);
+  });
+});
+
+describe("classPlaceWins", () => {
+  /** Played on this page before signing in: code typed in each part up to `index`, and passed on the way. */
+  function played(index: number): PlaySave {
+    let nav = createPartNavigation(parts);
+    while (nav.index < index) {
+      nav = setPartCode(nav, nav.index, `# mine ${nav.index}\n`);
+      nav = goForward(recordPass(nav, parts), parts);
+    }
+    return save(setPartCode(nav, index, `# mine ${index}\n`), index);
+  }
+
+  it("keeps a screen the student played on when the class has the same place (the sign-in just sent it)", () => {
+    const here = played(3);
+    const local = positionFromSave(here, lessons);
+    // At sign-in the class copy is given this very place before the Player looks.
+    const row = positionFromSave(here, lessons);
+    expect(Object.keys(here.code).length).toBeGreaterThan(1);
+    expect(classPlaceWins(local, row, lessons, saveHasWork(here, lessons))).toBe(false);
+    // Even with other code at that part from somewhere else: the screen has every part's code.
+    expect(classPlaceWins(local, row && { ...row, latestCode: "# elsewhere\n" }, lessons, true)).toBe(false);
+  });
+
+  it("opens the class's place when further along, or brings code to a screen with nothing of the student's", () => {
+    const opened = save(createPartNavigation(parts), 0);
+    const local = positionFromSave(opened, lessons);
+    const start = local && { ...local, latestCode: "# typed somewhere else\n" };
+    expect(classPlaceWins(local, start, lessons, false)).toBe(true);
+    expect(classPlaceWins(local, local, lessons, false)).toBe(false);
+    const ahead = positionFromSave(save(passTo(3), 3), lessons);
+    expect(classPlaceWins(positionFromSave(played(1), lessons), ahead, lessons, true)).toBe(true);
+    expect(classPlaceWins(null, ahead, lessons, false)).toBe(true);
+  });
+
+  it("keeps the screen when the class has nothing, or is behind it", () => {
+    const here = positionFromSave(played(3), lessons);
+    expect(classPlaceWins(here, null, lessons, true)).toBe(false);
+    expect(classPlaceWins(here, positionFromSave(save(passTo(1), 1), lessons), lessons, false)).toBe(false);
   });
 });
 

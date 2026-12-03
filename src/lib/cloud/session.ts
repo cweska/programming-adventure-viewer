@@ -28,6 +28,7 @@ import {
   type CampaignMarks,
 } from "../course/marks";
 import {
+  PROGRESS_KEY,
   flushCourseProgress,
   getCourseProgress,
   parseProgress,
@@ -67,6 +68,8 @@ import {
 import { isEmptyCourseProgress, mergeCourseProgress } from "./merge";
 import {
   OWNER_KEY,
+  SET_ASIDE_KEY,
+  UNSENT_KEY,
   clearOwner,
   clearStudentStorage,
   isReloadSignal,
@@ -74,6 +77,7 @@ import {
   readOwner,
   setOwner,
   tellOtherTabsToReload,
+  unsentText,
 } from "./owner";
 import {
   afterSave,
@@ -167,6 +171,13 @@ let classHasDoc = false;
 const flushHooks = new Set<() => void>();
 /** A join on its way. Saves wait for it, so they carry the new class and can't put the old one back. */
 let joining: Promise<unknown> = Promise.resolve();
+/**
+ * The versions of the class copy of Intro to Python (`courseUpdatedAt`, "" for none) that this browser's progress is
+ * built on: the one read at sign-in (merged in), and each one this page sent since, whether or not it got through.
+ * "Sign out anyway" leaves them with the work (UNSENT_KEY), so the work can later tell whether it is newer than
+ * the class copy.
+ */
+let classCopies: string[] = [];
 /** The account whose saves this page read when it opened, or set itself since. See pageOutOfDate. */
 let pageOwner: string | null = null;
 /** Counts sign-in changes. Work for an older one stops when it sees the count has moved on. */
@@ -287,6 +298,29 @@ function runFlushHooks() {
   }
 }
 
+/** Waits for every join, including one that starts while this waits. */
+async function joinsSettled(): Promise<void> {
+  let current: Promise<unknown>;
+  do {
+    current = joining;
+    await current;
+  } while (current !== joining);
+}
+
+/** Remembers a version of the class copy this page sends (see classCopies). The newest few are enough. */
+function noteClassCopy(updatedAt: string | undefined) {
+  classCopies = [...classCopies.filter((copy) => copy !== (updatedAt ?? "")), updatedAt ?? ""].slice(-20);
+}
+
+/** The Intro to Python progress saved in this browser (what an import adds to). */
+function browserCourse(store: Storage): CourseProgress {
+  try {
+    return parseProgress(store.getItem(PROGRESS_KEY));
+  } catch {
+    return parseProgress(null);
+  }
+}
+
 function dropPendingImport(record: typeof pendingImport) {
   if (!record || pendingImport !== record) return;
   pendingImport = null;
@@ -298,7 +332,7 @@ function dropPendingImport(record: typeof pendingImport) {
  * import record when one is waiting. Resolves false when there was nothing to send.
  */
 async function writePatch(identity: Identity, patch: SavePatch, live: () => boolean): Promise<boolean> {
-  await joining;
+  await joinsSettled();
   if (!live()) throw new Error("This save belongs to a student who signed out.");
   const progress = patch.course ? getCourseProgress() : null;
   const text = progress ? courseText(progress) : lastCourseText;
@@ -314,8 +348,12 @@ async function writePatch(identity: Identity, patch: SavePatch, live: () => bool
     const fresh = await readOwnProgress(identity.uid);
     if (!live()) throw new Error("This save belongs to a student who signed out.");
     if (fresh) classHasDoc = true;
+    // A join that started during the read has a class of its own. This save must not undo it.
+    await joinsSettled();
+    if (!live()) throw new Error("This save belongs to a student who signed out.");
   }
   const sendsClass = !classHasDoc;
+  if (course) noteClassCopy(course.courseUpdatedAt);
   try {
     await saveOwnProgress(identity, sendsClass ? state.placement : null, fields, record?.drop ?? []);
   } catch (error) {
@@ -481,14 +519,19 @@ async function beginSync(context: SignInContext, fromThisComputer = false): Prom
   lastCourseText = remote ? courseText(remote) : "";
   const courseBehind = courseText(merged) !== lastCourseText && !(remote === null && isEmptyCourseProgress(merged));
 
+  classCopies = [remote ? (saved?.courseUpdatedAt ?? "") : ""];
+
   const store = storage();
+  const toSend = store ? claim.campaignRowsToSend(store, campaign, saved?.campaign) : {};
   const ahead = store ? claim.campaignRowsAhead(store, campaign, saved?.campaign) : {};
   const rows: Record<string, CampaignRowInput> = {};
-  for (const [moduleId, position] of Object.entries(ahead)) {
+  for (const [moduleId, position] of Object.entries(toSend)) {
     const next = nextCampaignRow(saved?.campaign?.[moduleId], position);
     if (next) rows[moduleId] = next;
   }
-  const moved = Object.keys(rows).length;
+  const sending = Object.keys(rows).length;
+  // Only modules this browser got further in count for an import record (code at the same place isn't new work).
+  const moved = Object.keys(rows).filter((moduleId) => moduleId in ahead).length;
 
   let toRecord: typeof pendingImport = null;
   if (waiting) {
@@ -500,13 +543,17 @@ async function beginSync(context: SignInContext, fromThisComputer = false): Prom
     const at = new Date().toISOString();
     const record = importRecord({ source: "this-computer", at, before: remote, after: merged, campaign: moved });
     const id = importId(at);
-    if (importAddsWork(record)) toRecord = { id, record, drop: importsToDrop(saved?.imports, id) };
+    if (importAddsWork(record)) {
+      toRecord = { id, record, drop: importsToDrop(saved?.imports, id) };
+      // Kept in this tab too: if the page reloads before the write gets through, the sync after it still sends it.
+      rememberPendingImport(tab, { uid: identity.uid, record });
+    }
   }
 
   // The class's copy as it will be after this write, known before the Player looks: it then finds itself level
   // with the class and doesn't send the same place again.
   let known = saved;
-  if (moved > 0) {
+  if (sending > 0) {
     const updatedAt = new Date().toISOString();
     const doc = saved ?? { uid: identity.uid, displayName: identity.displayName, email: identity.email, ...placement };
     const sent = Object.fromEntries(Object.entries(rows).map(([moduleId, row]) => [moduleId, { ...row, updatedAt }]));
@@ -531,7 +578,7 @@ async function beginSync(context: SignInContext, fromThisComputer = false): Prom
   if (courseBehind || toRecord) saves.queueCourse();
   for (const [moduleId, row] of Object.entries(rows)) saves.queueCampaign(moduleId, row);
   // A write of its own, like a join: the class copy is behind now, not in 40 seconds.
-  if (courseBehind || moved > 0 || toRecord) void saves.flushNow();
+  if (courseBehind || sending > 0 || toRecord) void saves.flushNow();
 }
 
 function changedSomething(result: { courseChanged: boolean; modules: string[]; extras: string[] }): boolean {
@@ -550,17 +597,22 @@ function rememberImport(
   identity: Identity,
   saved: ProgressDoc | null,
   campaign: Outlines["campaign"],
-  course: CourseProgress,
+  own: CourseProgress,
+  result: { course: CourseProgress; modules: string[] },
   source: ImportSource,
   fileOwner?: string,
 ): void {
   const remote = classCourse(saved);
+  const withClass = (course: CourseProgress) => (remote ? mergeCourseProgress(course, remote) : course);
+  // Counted over this browser's own work too (`own`, from before the import), not only the class copy: work the
+  // student did here that is still on its way to the class didn't come from the import.
+  const ahead = claim.campaignRowsAhead(store, campaign, saved?.campaign);
   const record = importRecord({
     source,
     at: new Date().toISOString(),
-    before: remote,
-    after: remote ? mergeCourseProgress(course, remote) : course,
-    campaign: Object.keys(claim.campaignRowsAhead(store, campaign, saved?.campaign)).length,
+    before: withClass(own),
+    after: withClass(result.course),
+    campaign: result.modules.filter((moduleId) => moduleId in ahead).length,
     fileOwner,
   });
   // One still waiting from an earlier import is replaced: this one counts its work too (the class has neither).
@@ -574,11 +626,12 @@ function rememberImport(
  */
 function takeOwnBundle(claim: ClaimLib, store: Storage, context: SignInContext, campaign: Outlines["campaign"]) {
   const { identity, saved } = context;
-  const own = claim.readBundles(store).find((bundle) => bundle.ownerUid === identity.uid);
-  if (!own) return false;
-  const result = claim.takeBundle(store, own.id, campaign, classCourse(saved));
+  const bundle = claim.readBundles(store).find((item) => item.ownerUid === identity.uid);
+  if (!bundle) return false;
+  const own = browserCourse(store);
+  const result = claim.takeBundle(store, bundle.id, campaign, classCourse(saved), saved?.courseUpdatedAt ?? "");
   if (!result || !changedSomething(result)) return false;
-  rememberImport(claim, store, identity, saved, campaign, result.course, "set-aside");
+  rememberImport(claim, store, identity, saved, campaign, own, result, "set-aside");
   return true;
 }
 
@@ -853,10 +906,12 @@ async function answer(context: SignInContext, question: ClaimQuestion, yes: bool
   if (yes) {
     flushCourseProgress();
     // The student's class copy is newer than work left on a computer: the bundle only fills what it lacks.
-    const result = claim.takeBundle(store, bundleId, campaign, classCourse(context.saved));
+    const own = browserCourse(store);
+    const updatedAt = context.saved?.courseUpdatedAt ?? "";
+    const result = claim.takeBundle(store, bundleId, campaign, classCourse(context.saved), updatedAt);
     if (!result) return "That work couldn't be added on this computer. Try again, or tell your teacher.";
     if (changedSomething(result)) {
-      rememberImport(claim, store, identity, context.saved, campaign, result.course, "set-aside");
+      rememberImport(claim, store, identity, context.saved, campaign, own, result, "set-aside");
       reloadEveryTab(store);
       return "";
     }
@@ -891,6 +946,10 @@ export function startCloud(): void {
     }
     // Another tab answered this tab's question: the saved work is this student's now.
     if (event.key === OWNER_KEY && state.status === "claim" && event.newValue === state.identity?.uid) {
+      void onIdentity(state.identity);
+    }
+    // Another tab answered "No" about set-aside work. This tab asks again only about what is still unanswered.
+    if (event.key === SET_ASIDE_KEY && state.status === "claim" && state.claim?.kind === "set-aside") {
       void onIdentity(state.identity);
     }
   });
@@ -931,6 +990,21 @@ export async function signInGoogle(): Promise<string> {
 }
 
 /**
+ * Before "Sign out anyway": notes that this browser holds work the class doesn't have, and which class copies it was
+ * built on (UNSENT_KEY). If someone else signs in here before this student comes back, the work is set aside, and
+ * when it comes back it can tell it is newer than the class copy (claim.ts, takeBundle).
+ */
+function markUnsent(uid: string) {
+  const store = storage();
+  if (!store || browserStorageFrozen() || readOwner(store) !== uid) return;
+  try {
+    store.setItem(UNSENT_KEY, unsentText(uid, classCopies));
+  } catch {
+    // No room: the work still stays here. Brought back later, the class copy's code wins where both have some.
+  }
+}
+
+/**
  * After a sign-out with everything saved: the class has the work, so this browser is cleared and has no owner.
  * The next person on this computer starts fresh, and anything played signed out is asked about at the next sign-in.
  */
@@ -959,8 +1033,9 @@ async function sendEverything(saves: SaveQueue): Promise<boolean> {
     // Left out when it is what the class has (see writePatch). A fresh browser's empty course isn't worth a document.
     if (lastCourseText || !isEmptyCourseProgress(getCourseProgress())) saves.queueCourse();
     const store = storage();
-    const ahead = store ? claim.campaignRowsAhead(store, campaign, state.saved?.campaign) : {};
-    for (const [moduleId, position] of Object.entries(ahead)) {
+    // Code typed at the place the class has counts too: after this, it is cleared from this browser.
+    const toSend = store ? claim.campaignRowsToSend(store, campaign, state.saved?.campaign) : {};
+    for (const [moduleId, position] of Object.entries(toSend)) {
       const next = nextCampaignRow(savedCampaign(moduleId), position);
       if (next) saves.queueCampaign(moduleId, next);
     }
@@ -997,6 +1072,7 @@ export async function signOut(anyway = false): Promise<{ message: string; unsave
     }
     saved = true;
   }
+  if (anyway && saves && identity?.student) markUnsent(identity.uid);
   try {
     await signOutOfClass();
   } catch {
@@ -1036,6 +1112,7 @@ export async function joinWithCode(code: string): Promise<string> {
   const progress = getCourseProgress();
   const text = courseText(progress);
   const course = saves && text !== lastCourseText ? courseFields(progress) : null;
+  if (course) noteClassCopy(course.courseUpdatedAt);
   const attempt = (async () => {
     const result = await joinClassroom(identity, code, placement, course ?? {});
     if (state.identity?.uid !== identity.uid) return;
@@ -1147,10 +1224,11 @@ export async function addProgressFile(text: string, confirmOther: (question: str
   }
   if (state.identity?.uid !== identity.uid || !workIsTheirs() || browserStorageFrozen()) return "";
   flushCourseProgress();
+  const own = browserCourse(store);
   const result = transfer.mergeIntoBrowser(store, parsed.file, campaign);
   if (!result) return "That file couldn't be added. This computer may be out of room for saved work.";
   if (!changedSomething(result)) return "That file has nothing that isn't already here.";
-  rememberImport(claim, store, identity, state.saved, campaign, result.course, "file", fileOwner);
+  rememberImport(claim, store, identity, state.saved, campaign, own, result, "file", fileOwner);
   reloadEveryTab(store);
   return "";
 }

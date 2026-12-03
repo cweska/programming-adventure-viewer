@@ -12,9 +12,12 @@ import {
   MAX_SET_ASIDE,
   OWNER_KEY,
   SET_ASIDE_KEY,
+  UNSENT_KEY,
   bundleFor,
+  bundleIsNewer,
   bundleStore,
   campaignRowsAhead,
+  campaignRowsToSend,
   clearOwner,
   clearStudentStorage,
   declineBundle,
@@ -30,6 +33,7 @@ import {
   workText,
   type SetAsideBundle,
 } from "./claim";
+import { unsentText } from "./owner";
 
 /** A Storage backed by a Map. `full` makes every write fail the way a full localStorage does. */
 function memoryStorage(initial: Record<string, string> = {}) {
@@ -334,6 +338,42 @@ describe("bundles", () => {
     expect(course.exercises["unit-1/hello/two"].done).toBe(true);
   });
 
+  it("lets a bundle's code win when it was set aside after Sign out anyway and the class copy hasn't changed", () => {
+    const v1 = withExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "print('v1')" }));
+    const v2 = withExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "print('v2')" }));
+    const classCourse = v1(emptyProgress());
+    const atMonday = "2026-12-01T10:00:00.000Z";
+    const leftHere = () => {
+      const store = memoryStorage({
+        [PROGRESS_KEY]: JSON.stringify(v2(emptyProgress())),
+        // Ava's v2 didn't reach the class, which still had the copy from Monday, and she signed out anyway.
+        [UNSENT_KEY]: unsentText("uid-ava", ["", atMonday]),
+      });
+      setAside(store, { ownerUid: "uid-ava" });
+      return store;
+    };
+
+    const store = leftHere();
+    const [bundle] = readBundles(store);
+    expect(bundleIsNewer(bundle, atMonday)).toBe(true);
+    takeBundle(store, bundle.id, outline, classCourse, atMonday);
+    expect(JSON.parse(store.getItem(PROGRESS_KEY) ?? "{}").exercises["unit-1/hello/one"].code).toBe("print('v2')");
+    expect(store.getItem(UNSENT_KEY)).toBeNull();
+
+    // Saved to the class since (she worked somewhere else): the class copy's code wins again.
+    const later = leftHere();
+    const [after] = readBundles(later);
+    expect(bundleIsNewer(after, "2026-12-03T10:00:00.000Z")).toBe(false);
+    takeBundle(later, after.id, outline, classCourse, "2026-12-03T10:00:00.000Z");
+    expect(JSON.parse(later.getItem(PROGRESS_KEY) ?? "{}").exercises["unit-1/hello/one"].code).toBe("print('v1')");
+  });
+
+  it("only trusts the note of the student the bundle belongs to", () => {
+    const store = memoryStorage({ [PROGRESS_KEY]: courseWork, [UNSENT_KEY]: unsentText("uid-ava", [""]) });
+    setAside(store, { declinedBy: ["uid-ben"] });
+    expect(bundleIsNewer(readBundles(store)[0], "")).toBe(false);
+  });
+
   it("keeps the bundle when its work doesn't fit", () => {
     const store = sharedComputer();
     setAside(store, { ownerUid: "uid-ava" });
@@ -448,5 +488,55 @@ describe("campaignRowsAhead", () => {
       },
     };
     expect(campaignRowsAhead(blocked, outline, undefined)).toEqual({});
+  });
+});
+
+describe("campaignRowsToSend", () => {
+  const classRow = (beatId: string, latestCode: string, updatedAt: string) => ({
+    lessonId: "hall",
+    beatId,
+    status: "in_progress" as const,
+    latestCode,
+    updatedAt,
+  });
+
+  it("sends a place further along, as campaignRowsAhead does", () => {
+    const store = memoryStorage({ [saveKey(twoHalls.id)]: hallSave("h3") });
+    expect(campaignRowsToSend(store, [twoHalls], { [twoHalls.id]: classRow("h2", "", "2026-12-01T09:00:00.000Z") }))
+      .toEqual({ [twoHalls.id]: { lessonId: "hall", beatId: "h3", status: "in_progress", latestCode: "" } });
+  });
+
+  it("sends code typed at the class's place after the class's row was saved (its save didn't get through)", () => {
+    const store = memoryStorage({
+      [saveKey(twoHalls.id)]: hallSave("h2", { code: { h2: "new()" }, savedAt: "2026-12-02T10:05:00.000Z" }),
+    });
+    const rows = campaignRowsToSend(store, [twoHalls], {
+      [twoHalls.id]: classRow("h2", "old()", "2026-12-01T10:00:00.000Z"),
+    });
+    expect(rows[twoHalls.id]).toEqual({ lessonId: "hall", beatId: "h2", status: "in_progress", latestCode: "new()" });
+  });
+
+  it("leaves out code the class has, code older than the class's row, and places behind the class", () => {
+    const store = memoryStorage({
+      [saveKey(twoHalls.id)]: hallSave("h2", { code: { h2: "mine()" }, savedAt: "2026-12-01T10:00:00.000Z" }),
+    });
+    const known = (row: ReturnType<typeof classRow>) => campaignRowsToSend(store, [twoHalls], { [twoHalls.id]: row });
+    expect(known(classRow("h2", "mine()", "2026-12-01T09:00:00.000Z"))).toEqual({});
+    // Typed somewhere else later: the class's code is the newer one.
+    expect(known(classRow("h2", "elsewhere()", "2026-12-01T11:00:00.000Z"))).toEqual({});
+    expect(known(classRow("h3", "", "2026-12-01T09:00:00.000Z"))).toEqual({});
+    // Nothing typed at that part here: the class's code from somewhere else stays.
+    const untyped = memoryStorage({ [saveKey(twoHalls.id)]: hallSave("h2", { savedAt: "2026-12-02T10:00:00.000Z" }) });
+    const rows = campaignRowsToSend(untyped, [twoHalls], {
+      [twoHalls.id]: classRow("h2", "elsewhere()", "2026-12-01T11:00:00.000Z"),
+    });
+    expect(rows).toEqual({});
+  });
+
+  it("sends code typed at the first part when the class has nothing, but not a save that was only opened", () => {
+    const typed = memoryStorage({ [saveKey(twoHalls.id)]: hallSave("g1", { code: { g1: "print(1)" } }) });
+    expect(campaignRowsToSend(typed, [twoHalls], undefined)[twoHalls.id]?.latestCode).toBe("print(1)");
+    const opened = memoryStorage({ [SAVE_KEY]: saveAt(0) });
+    expect(campaignRowsToSend(opened, outline, undefined)).toEqual({});
   });
 });

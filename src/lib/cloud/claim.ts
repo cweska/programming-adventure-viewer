@@ -15,24 +15,28 @@ import { PROGRESS_KEY, parseProgress } from "../course/progress";
 import { courseHasWork, courseWorkSummary, courseWorkText, type UnitName } from "../course/progress-summary";
 import { STUDENT_SEED_KEY } from "../course/student-seed";
 import {
+  isAhead,
   outlineLessons,
   positionFromSave,
   saveHasWork,
   shouldReport,
+  startOf,
   type CampaignModuleOutline,
   type CampaignPosition,
   type PlayPosition,
 } from "../lesson/position";
 import { parseSave, saveKey, type PlaySave } from "../lesson/save-format";
 import { mergeCourseProgress } from "./merge";
-import { clearStudentStorage, isStudentKey } from "./owner";
+import { SET_ASIDE_KEY, UNSENT_KEY, clearStudentStorage, isStudentKey, parseUnsent } from "./owner";
 import { mergeIntoBrowser, workFromKeys, type MergeResult } from "./transfer";
 
 // Who owns the work, and clearing it, are in owner.ts (the sign-in on every page needs them without zod).
 export {
   OWNER_KEY,
+  SET_ASIDE_KEY,
   STUDENT_KEYS,
   STUDENT_PREFIXES,
+  UNSENT_KEY,
   clearOwner,
   clearStudentStorage,
   isStudentKey,
@@ -40,8 +44,6 @@ export {
   setOwner,
 } from "./owner";
 
-/** Work set aside on this computer for the student it belongs to. Not a student key, so clearing keeps it. */
-export const SET_ASIDE_KEY = "emberkeep-set-aside";
 /** The most bundles one browser keeps. The oldest goes when there are more. */
 export const MAX_SET_ASIDE = 8;
 
@@ -136,6 +138,56 @@ export function campaignRowsAhead(
     const lessons = outlineLessons(module);
     const position = positionFromSave(save, lessons);
     if (position && shouldReport(position, known?.[module.id] ?? null, lessons)) rows[module.id] = position;
+  }
+  return rows;
+}
+
+/** A class row as campaignRowsToSend compares it: the place, and the code and time it was saved with. */
+type KnownRow = PlayPosition & { latestCode?: string; updatedAt?: string };
+
+/** True when the save was made after the class row (a row with no readable time counts as older). */
+function savedAfter(savedAt: string, updatedAt: string | undefined): boolean {
+  const saved = Date.parse(savedAt);
+  const known = Date.parse(updatedAt ?? "");
+  if (Number.isNaN(saved)) return false;
+  return Number.isNaN(known) || saved > known;
+}
+
+/**
+ * What the class should be sent for each module, from this browser's saves: the place when it is further along than
+ * the class has (as campaignRowsAhead), and also the place when it is level with the class but holds code typed
+ * there that the class doesn't have. That code was saved here after the class's row, so its save didn't get through
+ * (no internet, "Sign out anyway", or the tab closed first). Sign-in and sign-out send these, so code that only this
+ * browser has is never cleared away. With no class row, code typed at the very first part counts too.
+ */
+export function campaignRowsToSend(
+  store: Pick<Storage, "getItem">,
+  outline: readonly CampaignModuleOutline[],
+  known: Readonly<Record<string, KnownRow>> | undefined,
+): Record<string, CampaignPosition> {
+  const rows: Record<string, CampaignPosition> = {};
+  for (const module of outline) {
+    let raw: string | null = null;
+    try {
+      raw = store.getItem(saveKey(module.id));
+    } catch {
+      return rows; // storage blocked: nothing saved here to send
+    }
+    const save = parseSave(raw, module.id);
+    if (!save) continue;
+    const lessons = outlineLessons(module);
+    const position = positionFromSave(save, lessons);
+    if (!position) continue;
+    const row = known?.[module.id] ?? null;
+    if (shouldReport(position, row, lessons)) {
+      rows[module.id] = position;
+      continue;
+    }
+    const level = row ?? startOf(lessons);
+    if (!level || isAhead(level, position, lessons)) continue;
+    // No code typed at that part here: nothing to add, and the class may have code typed there somewhere else.
+    if (position.latestCode === "" || position.latestCode === (row?.latestCode ?? "")) continue;
+    if (!row || savedAfter(save.savedAt, row.updatedAt)) rows[module.id] = position;
   }
   return rows;
 }
@@ -281,23 +333,41 @@ export function setAside(
 }
 
 /**
+ * True when a bundle's Intro to Python work is newer than the class copy: its student signed out with saves that
+ * hadn't got through ("Sign out anyway"), and the class copy is still one this work was built on (`classUpdatedAt`
+ * is its `courseUpdatedAt`, "" when it has none). Then nobody saved anything newer to the class since.
+ */
+export function bundleIsNewer(bundle: SetAsideBundle, classUpdatedAt: string): boolean {
+  const unsent = parseUnsent(bundle.keys[UNSENT_KEY]);
+  return unsent !== null && unsent.uid === bundle.ownerUid && unsent.classCopies.includes(classUpdatedAt);
+}
+
+/**
  * Adds a bundle's work to this browser (the same merge as a progress file), then removes the bundle. Returns what
  * changed, or null when the bundle is gone or the work couldn't be written (then the bundle stays).
  *
- * `classCourse` is the student's class copy of Intro to Python. It is newer than work left on a computer, so its
- * code and choices win over the bundle's: the bundle only adds what the class copy is missing. (This browser's own
- * code still wins over both, as in every merge: it is what is on the student's screen.)
+ * `classCourse` is the student's class copy of Intro to Python (`classUpdatedAt`: its `courseUpdatedAt`). Usually it
+ * is newer than work left on a computer (the student went on working somewhere else), so its code and choices win
+ * over the bundle's, and the bundle only adds what the class copy is missing. Work set aside after "Sign out anyway"
+ * is the exception while the class copy hasn't changed since (bundleIsNewer): then the bundle's code wins, since
+ * it is the work that never got through. (This browser's own code still wins over both, as in every merge: it is
+ * what is on the student's screen.)
  */
 export function takeBundle(
   store: Pick<Storage, "getItem" | "setItem" | "removeItem">,
   id: string,
   outline: readonly CampaignModuleOutline[],
   classCourse: CourseProgress | null = null,
+  classUpdatedAt = "",
 ): MergeResult | null {
   const bundle = readBundles(store).find((item) => item.id === id);
   if (!bundle) return null;
   const work = workFromKeys(bundle.keys);
-  if (classCourse) work.course = mergeCourseProgress(classCourse, work.course);
+  if (classCourse) {
+    work.course = bundleIsNewer(bundle, classUpdatedAt)
+      ? mergeCourseProgress(work.course, classCourse)
+      : mergeCourseProgress(classCourse, work.course);
+  }
   const result = mergeIntoBrowser(store, work, outline);
   if (result) removeBundle(store, id);
   return result;

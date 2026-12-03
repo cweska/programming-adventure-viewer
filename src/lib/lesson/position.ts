@@ -116,6 +116,26 @@ export function shouldReport(
 }
 
 /**
+ * Whether the Player opens the class's place for a module instead of the place on screen, when the class learns who
+ * the student is (sign-in, or joining a class). The class wins when it is further along. At the same place, the
+ * screen wins when it holds the student's own play (`screenHasPlay`: a save this browser opened, or work done on this
+ * page): it has the code of every part, and the class's row has the code of one part only, so opening the row would
+ * put every other part back to its starting code. A screen with nothing of the student's on it opens the row when
+ * the row brings code typed there somewhere else.
+ */
+export function classPlaceWins(
+  local: CampaignPosition | null,
+  row: CampaignPosition | null,
+  lessons: ReadonlyArray<LessonOutline>,
+  screenHasPlay: boolean,
+): boolean {
+  if (!row) return false;
+  if (!local || isAhead(row, local, lessons)) return true;
+  if (isAhead(local, row, lessons)) return false;
+  return !screenHasPlay && row.latestCode !== local.latestCode;
+}
+
+/**
  * True when a save holds something the student did: a place past the start, a finished lesson, a passed part, or
  * code they typed. Opening a module saves it at the start, and that alone isn't work. A save for a lesson that
  * isn't in the module any more isn't work either (nothing could show it).

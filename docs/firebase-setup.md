@@ -152,10 +152,12 @@ A browser keeps one student's progress.
 - If the last save can't get through (no internet, or the class isn't taking saves), the student can choose *Sign
   out anyway*. The work then stays on that computer, and goes to the class the next time that student signs in
   there.
-- If a student never signs out and a different student signs in on the same browser, the last student's work is
-  set aside for them (not deleted), and the page reloads with the new student's own progress. When the first
-  student signs in there again, their set-aside work comes back without a question. Their class copy is newer, so
-  it keeps its code and choices; the set-aside work only adds what the class copy is missing.
+- If a student signed out anyway (or never signed out) and a different student signs in on the same browser, the
+  last student's work is set aside for them (not deleted), and the page reloads with the new student's own
+  progress. When the first student signs in there again, their set-aside work comes back without a question. If
+  they had signed out anyway and nothing was saved to their class copy since, the set-aside work is the newest, so
+  its code and choices win. Otherwise their class copy is newer (they went on working somewhere else): it keeps its
+  code and choices, and the set-aside work only adds what the class copy is missing.
 
 ## Marking work complete
 

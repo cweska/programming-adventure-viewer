@@ -5,7 +5,6 @@ import { mergeFeatures } from "../lib/game/state";
 import { browserStorageFrozen } from "../lib/browser-freeze";
 import {
   browserStorage,
-  isAhead,
   readSave,
   restoreSave,
   saveFrom,
@@ -15,10 +14,12 @@ import {
   type RestoredPlay,
 } from "../lib/lesson/autosave";
 import {
+  classPlaceWins,
   floorMove,
   markedLessons,
   markTakenBack,
   positionFromSave,
+  saveHasWork,
   shouldReport,
   teacherFloor,
   type CampaignPosition,
@@ -557,6 +558,9 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     const restored = restorePlay(save, module);
     if (!restored) return;
     restoredFromSaveRef.current = true;
+    // Opening the save changes nothing in it, so it isn't written again: its time stays when the student last did
+    // something (the class sign-out compares it with the class's copy).
+    lastWrittenRef.current = saveSignature(save);
     const pastStart =
       restored.lessonIndex > 0 || restored.nav.index > 0 || restored.completed || save.passed.length > 0;
     if (pastStart) setResumed(true);
@@ -612,12 +616,11 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     setStudent(session);
     const visible = lessonsFor(module, isPreview);
     const local = localPosition(module, isPreview);
-    // A save restored in this browser wins a tie: it has the code for every part, not just one.
-    const keepLocal = restoredFromSaveRef.current;
-    if (
-      progress &&
-      (!local || isAhead(progress, local, visible) || (!keepLocal && !isAhead(local, progress, visible)))
-    ) {
+    // The student's own play on screen wins a tie: a save restored in this browser, or what they did on this page
+    // before signing in (the sign-in has just sent that same place to the class). It has every part's code.
+    const current = visible.find((item) => item.id === lessonIdRef.current);
+    const played = current !== undefined && saveHasWork(playSave(module, current), visible);
+    if (progress && classPlaceWins(local, progress, visible, restoredFromSaveRef.current || played)) {
       applyProgress(progress, module, isPreview);
     } else if (shouldReport(local, progress, visible)) {
       // Played here before joining: bring the class report up to where the student is.
@@ -1002,11 +1005,18 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
     const current = navRef.current;
     const part = currentLesson?.beats[current.index];
     if (!currentLesson || !part || running) return;
+    // The screen can move while the code runs (Back or Forward, or a teacher's mark opening or closing parts). The
+    // result belongs to the part it ran on: it isn't shown, passed or saved on another one.
+    const stillOnPart = () => lessonIdRef.current === currentLesson.id && navRef.current.index === current.index;
     setRunning(true);
     setExplainer(null);
     setFeedback(null);
     setFailedChecks([]);
     const source = await formatPart("run", current.index, codeRef.current, currentLesson.id);
+    if (!stillOnPart()) {
+      setRunning(false);
+      return;
+    }
     endLiveSession();
     const setup = activitySetup(part.activity, passedCodeRef.current);
     try {
@@ -1015,6 +1025,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
         checks: part.activity?.checks ?? [],
         setup,
       });
+      if (!stillOnPart()) return;
       const printed = [result.stdout, result.stderr].filter((chunk) => chunk.trim().length > 0).join("");
       setOutput(printed);
       if (!result.ok) setExplainer(pythonAdapter.explain(result.traceback));
@@ -1053,6 +1064,7 @@ export function Player({ moduleId, draft = false }: { moduleId?: string; draft?:
         const lastPrompt = spoken.filter((event) => event.type === "prompt").at(-1);
         if (lastPrompt?.type === "prompt") rememberPrompt(part.id, lastPrompt.text);
       }
+      if (!stillOnPart()) return;
       await persist({
         status: "in_progress",
         lessonId: currentLesson.id,

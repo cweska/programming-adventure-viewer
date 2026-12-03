@@ -15,8 +15,18 @@ export const OWNER_KEY = "emberkeep-cloud-owner";
  */
 export const RELOAD_TABS_KEY = "emberkeep-reload-tabs";
 
+/** Work set aside on this computer for the student it belongs to (claim.ts). Not a student key: clearing keeps it. */
+export const SET_ASIDE_KEY = "emberkeep-set-aside";
+/**
+ * Set when a student signs out with work the class doesn't have yet ("Sign out anyway"). It lists the versions of
+ * the class copy that this browser's work was built on (their `courseUpdatedAt`). While the class still has one of
+ * them, nobody saved newer work to it, so this browser's work is the newest. A student key: it is cleared, and set
+ * aside, along with the work.
+ */
+export const UNSENT_KEY = "emberkeep-unsent";
+
 /** Everything in this browser that belongs to one student. */
-export const STUDENT_KEYS: readonly string[] = [PROGRESS_KEY, STUDENT_SEED_KEY, "emberkeep-student"];
+export const STUDENT_KEYS: readonly string[] = [PROGRESS_KEY, STUDENT_SEED_KEY, "emberkeep-student", UNSENT_KEY];
 export const STUDENT_PREFIXES: readonly string[] = [SAVE_PREFIX, PROMPTS_PREFIX, PASSED_PREFIX];
 
 export function isStudentKey(key: string): boolean {
@@ -84,4 +94,26 @@ export function tellOtherTabsToReload(store: Pick<Storage, "setItem" | "removeIt
 /** True for the storage event another tab's tellOtherTabsToReload sends (its removal right after is not). */
 export function isReloadSignal(event: { key: string | null; newValue: string | null }): boolean {
   return event.key === RELOAD_TABS_KEY && event.newValue !== null;
+}
+
+/** What UNSENT_KEY holds: whose work it is, and the class copies it was built on. */
+export type UnsentWork = { uid: string; classCopies: string[] };
+
+/** The marker's text for a student, with each class copy once. */
+export function unsentText(uid: string, classCopies: readonly string[]): string {
+  return JSON.stringify({ uid, classCopies: [...new Set(classCopies)] } satisfies UnsentWork);
+}
+
+/** The marker read back, or null when it is missing or broken. */
+export function parseUnsent(raw: string | null | undefined): UnsentWork | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const { uid, classCopies } = parsed as Record<string, unknown>;
+    if (typeof uid !== "string" || !uid || !Array.isArray(classCopies)) return null;
+    return { uid, classCopies: classCopies.filter((copy): copy is string => typeof copy === "string") };
+  } catch {
+    return null;
+  }
 }

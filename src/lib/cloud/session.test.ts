@@ -6,7 +6,7 @@ import { saveKey } from "../lesson/save-format";
 import { SET_ASIDE_KEY } from "./claim";
 import type { AdjustmentsDoc, Identity, ProgressDoc } from "./client";
 import { MAX_IMPORTS, PENDING_IMPORT_KEY, importId, type ImportRecord } from "./imports";
-import { OWNER_KEY } from "./owner";
+import { OWNER_KEY, UNSENT_KEY } from "./owner";
 import { exportProgress } from "./transfer";
 
 /** The sign-in listener session.ts hands to watchSignIn, so a test can sign a student in. */
@@ -275,6 +275,12 @@ function emberSave(part: number): string {
   });
 }
 
+/** Emberkeep's save at a part, with code typed there, saved at `savedAt`. */
+function emberSaveWithCode(part: number, code: string, savedAt: string): string {
+  const beatId = EMBER_LESSON.beats[part];
+  return JSON.stringify({ ...JSON.parse(emberSave(part)), code: { [beatId]: code }, savedAt });
+}
+
 /** One task done in Intro to Python, and Emberkeep at part 4: work, saved in this browser. */
 function workedHere(): Record<string, string> {
   return { [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")), [saveKey("emberkeep")]: emberSave(3) };
@@ -475,6 +481,51 @@ describe("work saved before accounts", () => {
     expect(writes(m).every((fields) => fields.imports === undefined)).toBe(true);
   });
 
+  it("keeps the record in this tab until the write gets through, so a reload before then still sends it", async () => {
+    const tab = openTab(workedHere());
+    const m = await load();
+    // The connection is bad: the write after "Yes" never gets an answer, and the student reloads the page.
+    vi.mocked(m.client.saveOwnProgress).mockImplementationOnce(() => new Promise(() => undefined));
+    await signIn(m, "uid-ben");
+    await m.session.answerClaim(true);
+    await settle();
+    expect(JSON.parse(tab.sessionStorage.getItem(PENDING_IMPORT_KEY) ?? "{}")).toMatchObject({
+      uid: "uid-ben",
+      record: { source: "this-computer", tasksDone: 1, campaign: 1 },
+    });
+
+    const after = await reloaded(tab);
+    vi.mocked(after.m.client.saveOwnProgress).mockClear();
+    await signIn(after.m, "uid-ben");
+    const sent = writes(after.m);
+    expect(sent).toHaveLength(1);
+    expect(Object.values(sent[0].imports ?? {})).toEqual([
+      expect.objectContaining({ source: "this-computer", tasksDone: 1, campaign: 1 }),
+    ]);
+    expect(after.tab.sessionStorage.getItem(PENDING_IMPORT_KEY)).toBeNull();
+  });
+
+  it("goes on in a tab whose set-aside question another tab answered No", async () => {
+    const bundle = {
+      id: "b1",
+      savedAt: "2026-12-01T09:00:00.000Z",
+      declinedBy: [],
+      keys: { [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/two")) },
+    };
+    const tab = openTab({ [OWNER_KEY]: "uid-ben", [SET_ASIDE_KEY]: JSON.stringify([bundle]) });
+    const m = await load();
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState()).toMatchObject({ status: "claim", claim: { kind: "set-aside", bundleId: "b1" } });
+    // "No, it isn't mine" in another tab.
+    const declined = JSON.stringify([{ ...bundle, declinedBy: ["uid-ben"] }]);
+    tab.localStorage.values.set(SET_ASIDE_KEY, declined);
+    tab.storageEvent({ key: SET_ASIDE_KEY, newValue: declined });
+    await settle();
+    expect(m.session.cloudState()).toMatchObject({ status: "signed-in", claim: null });
+    expect(tab.location.reload).not.toHaveBeenCalled();
+    expect(tab.localStorage.getItem(PROGRESS_KEY)).toBeNull();
+  });
+
   it("on No, clears the work when there is no room to set it aside", async () => {
     const tab = openTab(workedHere());
     const m = await load();
@@ -668,6 +719,49 @@ describe("work saved before accounts", () => {
     ]);
   });
 
+  it("brings back work set aside after Sign out anyway with its own code, if the class copy is unchanged", async () => {
+    const v1 = withExercise("unit-1/hello/one", (previous) => ({ ...previous, done: true, code: "v1" }));
+    const avasCopy = classDoc("uid-ava", v1(emptyProgress()), { courseUpdatedAt: "2026-12-01T10:00:00.000Z" });
+    const classCopies = (uid: string) => (uid === "uid-ava" ? avasCopy : null);
+    const tab = openTab({ [OWNER_KEY]: "uid-ava", [PROGRESS_KEY]: JSON.stringify(v1(emptyProgress())) });
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockImplementation(async (uid) => classCopies(uid));
+    await signIn(m, "uid-ava");
+    // The Wi-Fi drops. Ava types v2, it can't be saved to the class, and she signs out anyway.
+    vi.mocked(m.client.saveOwnProgress).mockRejectedValue(new Error("offline"));
+    m.progress.updateExercise("unit-1/hello/one", (previous) => ({ ...previous, code: "v2" }));
+    m.progress.flushCourseProgress();
+    expect(await m.session.signOut()).toMatchObject({ unsaved: true });
+    expect(await m.session.signOut(true)).toEqual({ message: "", unsaved: false });
+    auth.listener?.(null);
+    await settle();
+
+    // Ben signs in here: Ava's work is set aside for her. Then he signs out, which clears his own.
+    const ben = await reloaded(tab);
+    vi.mocked(ben.m.client.readOwnProgress).mockImplementation(async (uid) => classCopies(uid));
+    vi.mocked(ben.m.client.saveOwnProgress).mockResolvedValue(undefined);
+    await signIn(ben.m, "uid-ben");
+    expect(ben.tab.location.reload).toHaveBeenCalledTimes(1);
+    expect(ben.m.claim.readBundles(ben.tab.localStorage).map((bundle) => bundle.ownerUid)).toEqual(["uid-ava"]);
+    const benAgain = await reloaded(ben.tab);
+    vi.mocked(benAgain.m.client.readOwnProgress).mockImplementation(async (uid) => classCopies(uid));
+    await signIn(benAgain.m, "uid-ben");
+    expect(await benAgain.m.session.signOut()).toEqual({ message: "", unsaved: false });
+
+    // Ava comes back. Nobody saved to her class copy since, so her v2 is the newest and goes to the class.
+    const ava = await reloaded(benAgain.tab);
+    vi.mocked(ava.m.client.readOwnProgress).mockImplementation(async (uid) => classCopies(uid));
+    await signIn(ava.m, "uid-ava");
+    expect(ava.tab.location.reload).toHaveBeenCalledTimes(1);
+    const last = await reloaded(ava.tab);
+    vi.mocked(last.m.client.readOwnProgress).mockImplementation(async (uid) => classCopies(uid));
+    vi.mocked(last.m.client.saveOwnProgress).mockClear();
+    await signIn(last.m, "uid-ava");
+    const sent = writes(last.m);
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0].course ?? "{}").exercises["unit-1/hello/one"]).toMatchObject({ code: "v2", done: true });
+  });
+
   it("keeps the signing-in student's own bundle on a computer that has a full set", async () => {
     const bundles = Array.from({ length: 8 }, (_, index) => ({
       id: `b${index}`,
@@ -825,6 +919,59 @@ describe("signing in on this browser again", () => {
   });
 });
 
+describe("joining a class", () => {
+  beforeEach(() => {
+    auth.listener = null;
+    vi.resetAllMocks();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    auth.listener?.(null);
+    vi.unstubAllGlobals();
+  });
+
+  it("doesn't let a save that was reading the class copy put the class back to none", async () => {
+    // A new student (no class document yet) with no work: nothing is written at sign-in.
+    openTab({ [OWNER_KEY]: "uid-ben" });
+    const m = await load();
+    const order: string[] = [];
+    let readDone: (value: null) => void = () => undefined;
+    // The first read is the sign-in's. The second is the save's, checking whether another tab made the document.
+    vi.mocked(m.client.readOwnProgress)
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(() => new Promise((resolve) => (readDone = resolve)));
+    vi.mocked(m.client.saveOwnProgress).mockImplementation(async (_identity, placement) => {
+      order.push(`save, class ${placement ? `"${placement.classroomId}"` : "left out"}`);
+    });
+    let joinDone: () => void = () => undefined;
+    vi.mocked(m.client.joinClassroom).mockImplementation(async () => {
+      order.push('join, class "room-1"');
+      await new Promise<void>((resolve) => (joinDone = resolve));
+      return { placement: { classroomId: "room-1", classroomName: "Room 1", joinCode: "ABCD" }, wrote: true };
+    });
+    await signIn(m, "uid-ben");
+    expect(m.session.cloudState().status).toBe("signed-in");
+
+    // A task done: the timed save starts and reads the class copy.
+    vi.useFakeTimers();
+    m.progress.updateExercise("unit-1/hello/one", (previous) => ({ ...previous, done: true }));
+    await vi.advanceTimersByTimeAsync(6000);
+    vi.useRealTimers();
+    expect(m.client.readOwnProgress).toHaveBeenCalledTimes(2);
+
+    // Meanwhile the student joins a class. The read finds no document, before the join's write is answered.
+    const joined = m.session.joinWithCode("ABCD");
+    await settle();
+    readDone(null);
+    await settle();
+    joinDone();
+    expect(await joined).toBe("");
+    await settle();
+    expect(order).toEqual(['join, class "room-1"', "save, class left out"]);
+    expect(m.session.cloudState().placement.classroomId).toBe("room-1");
+  });
+});
+
 describe("signing out", () => {
   beforeEach(() => {
     auth.listener = null;
@@ -896,6 +1043,54 @@ describe("signing out", () => {
     expect(tab.localStorage.getItem(PROGRESS_KEY)).toBe(newer);
   });
 
+  it("sends code typed at the class's place that never got through, before this browser is cleared", async () => {
+    const part = 3;
+    const row = {
+      lessonId: EMBER_LESSON.id,
+      beatId: EMBER_LESSON.beats[part],
+      status: "in_progress" as const,
+      latestCode: "print('old')",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    };
+    const classCopy = classDoc("uid-ben", courseWith("unit-1/hello/one"), { campaign: { emberkeep: row } });
+    // Ben typed new code at the same part yesterday. Its save didn't get through, and he signed out anyway.
+    const tab = openTab({
+      [OWNER_KEY]: "uid-ben",
+      [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")),
+      [saveKey("emberkeep")]: emberSaveWithCode(part, "print('new work')", "2026-12-02T10:05:00.000Z"),
+    });
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(classCopy);
+    await signIn(m, "uid-ben");
+    expect(writes(m).map((fields) => fields.campaign?.emberkeep?.latestCode)).toEqual(["print('new work')"]);
+
+    expect(await m.session.signOut()).toEqual({ message: "", unsaved: false });
+    expect(tab.localStorage.getItem(saveKey("emberkeep"))).toBeNull();
+  });
+
+  it("sends code another tab saved at the class's place, before this browser is cleared", async () => {
+    const part = 3;
+    const row = {
+      lessonId: EMBER_LESSON.id,
+      beatId: EMBER_LESSON.beats[part],
+      status: "in_progress" as const,
+      latestCode: "print('old')",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    };
+    const tab = openTab({ [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) });
+    const m = await load();
+    vi.mocked(m.client.readOwnProgress).mockResolvedValue(
+      classDoc("uid-ben", courseWith("unit-1/hello/one"), { campaign: { emberkeep: row } }),
+    );
+    await signIn(m, "uid-ben");
+    // Another tab's Player saved new code at that part here; its own save to the class is still waiting there.
+    const now = new Date().toISOString();
+    tab.localStorage.setItem(saveKey("emberkeep"), emberSaveWithCode(part, "print('tab two')", now));
+    expect(await m.session.signOut()).toEqual({ message: "", unsaved: false });
+    expect(writes(m).map((fields) => fields.campaign?.emberkeep?.latestCode)).toEqual(["print('tab two')"]);
+    expect(tab.localStorage.getItem(saveKey("emberkeep"))).toBeNull();
+  });
+
   it("keeps the work on this computer when the student signs out anyway with saves not through", async () => {
     const tab = openTab({ [OWNER_KEY]: "uid-ben", [PROGRESS_KEY]: JSON.stringify(courseWith("unit-1/hello/one")) });
     const m = await load();
@@ -909,6 +1104,8 @@ describe("signing out", () => {
     expect(tab.location.reload).not.toHaveBeenCalled();
     expect(tab.localStorage.getItem(PROGRESS_KEY)).not.toBeNull();
     expect(tab.localStorage.getItem(OWNER_KEY)).toBe("uid-ben");
+    // A note goes with the work: it holds saves the class doesn't have, built on the class copy read at sign-in.
+    expect(JSON.parse(tab.localStorage.getItem(UNSENT_KEY) ?? "{}")).toEqual({ uid: "uid-ben", classCopies: [""] });
   });
 });
 
@@ -964,6 +1161,19 @@ describe("adding a progress file", () => {
     expect(Object.values(writes(after.m)[0]?.imports ?? {})).toEqual([
       expect.objectContaining({ source: "file", fileOwner: "ava@school.org", tasksDone: 1 }),
     ]);
+  });
+
+  it("counts only what the file brought, not the student's own work still on its way to the class", async () => {
+    const { tab, m } = await signedInBen();
+    // Ben finished task two himself. It waits in the queue (it goes out within 40 seconds).
+    m.progress.updateExercise("unit-1/hello/two", (previous) => ({ ...previous, done: true }));
+    expect(m.client.saveOwnProgress).not.toHaveBeenCalled();
+    const text = fileFrom("Ben", "uid-ben@school.org", courseWith("unit-1/hello/three"));
+    expect(await m.session.addProgressFile(text, () => true)).toBe("");
+    expect(JSON.parse(tab.sessionStorage.getItem(PENDING_IMPORT_KEY) ?? "{}").record).toMatchObject({
+      source: "file",
+      tasksDone: 1,
+    });
   });
 
   it("changes nothing when the student says no, or the file isn't one", async () => {
