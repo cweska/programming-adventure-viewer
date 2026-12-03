@@ -4,6 +4,7 @@ import {
   adjustmentsByUid,
   entriesWritten,
   inBatches,
+  loadTickets,
   markFailureText,
   markWrites,
   teacherMark,
@@ -14,6 +15,22 @@ import {
 
 const at = "2026-12-02T15:00:00.000Z";
 const mark = { at, by: "carter.weska@school.org", byName: "Mr. Weska" };
+
+describe("loadTickets", () => {
+  it("lets only the newest load's answer through, whichever answer comes back first", () => {
+    const start = loadTickets();
+    const everyone = start();
+    const tech3 = start();
+    expect(everyone()).toBe(false);
+    expect(tech3()).toBe(true);
+    const again = start();
+    expect(tech3()).toBe(false);
+    expect(again()).toBe(true);
+    // Each page has its own count.
+    expect(loadTickets()()()).toBe(true);
+    expect(again()).toBe(true);
+  });
+});
 
 describe("teacherMark", () => {
   it("is made by the teacher's lower-case email, with their name when it says more", () => {

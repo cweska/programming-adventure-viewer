@@ -31,6 +31,7 @@ import {
 import {
   adjustmentsByUid,
   entriesWritten,
+  loadTickets,
   markFailureText,
   teacherMark,
   withMarks,
@@ -66,6 +67,8 @@ async function fetchMarks(): Promise<Record<string, AdjustmentsDoc> | null> {
   }
 }
 
+const NO_DOCS: ProgressDoc[] = [];
+
 function subscribeOnline(onChange: () => void): () => void {
   window.addEventListener("online", onChange);
   window.addEventListener("offline", onChange);
@@ -87,7 +90,10 @@ function useOnline(): boolean {
 type Marking = {
   /** Marks loaded, and this account can write them. */
   can: boolean;
-  /** A mark or Undo is on its way: one at a time, so a failure can be put right from the class's copy. */
+  /**
+   * A mark or Undo is on its way (one at a time, so a failure can be put right from the class's copy), or the table is
+   * loading: marks go only to the students of the class picked, once its own rows are on screen.
+   */
   busy: boolean;
   onMark: (uid: string, target: MarkTarget) => void;
   onUndo: (uid: string, target: MarkTarget, mark: TeacherMark) => void;
@@ -101,6 +107,8 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
   const [classrooms, setClassrooms] = useState<Classroom[]>([]);
   const [selected, setSelected] = useState<string>("all");
   const [docs, setDocs] = useState<ProgressDoc[]>([]);
+  // Which choice in Show the docs are for: null before the first load and after a failed one.
+  const [docsFor, setDocsFor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
@@ -112,6 +120,7 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
   const [markBusy, setMarkBusy] = useState(false);
   const [markError, setMarkError] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const [startLoad] = useState(loadTickets);
   const online = useOnline();
 
   // A mark on its way is only in this page until Firestore has it: closing the page then would lose it.
@@ -123,29 +132,45 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
   }, [markBusy]);
 
   const refresh = useCallback(async () => {
+    // Only the newest load's answers are used: picking another class while one loads must never show (and mark) the
+    // older class's students under the new name.
+    const newest = startLoad();
     setLoading(true);
     setError("");
     // The marks load on their own, so rules that don't have marks yet can't stop the progress table.
     const marks = fetchMarks();
     try {
       const [rooms, rows] = await Promise.all([listClassrooms(), listProgress(selected)]);
+      if (!newest()) return;
       setClassrooms(rooms);
       setDocs(rows);
+      setDocsFor(selected);
     } catch {
+      if (!newest()) return;
+      // No rows from before stay on screen to be marked.
+      setDocs([]);
+      setDocsFor(null);
       setError("Could not load the class. Check that this account is in the admins list, then refresh.");
     }
     const loaded = await marks;
+    if (!newest()) return;
     // Marks that didn't load drop out of the table too, so it matches the note that it shows only the students' work.
     setAdjustments(loaded ?? {});
     setMarksLoad(loaded ? "ready" : "failed");
     setLoading(false);
-  }, [selected]);
+  }, [selected, startLoad]);
 
   useEffect(() => {
     if (teacher) void refresh();
   }, [teacher, refresh]);
 
-  const rows = useMemo(() => reportRows(docs, units, modules, adjustments), [docs, units, modules, adjustments]);
+  // Another class's rows never show under the class picked in Show, not even while it loads.
+  const shownDocs = docsFor === selected ? docs : NO_DOCS;
+  const rows = useMemo(
+    () => reportRows(shownDocs, units, modules, adjustments),
+    [shownDocs, units, modules, adjustments],
+  );
+  const tableReady = !loading && docsFor === selected;
   const ticked = useMemo(() => rows.filter((row) => picked.has(row.uid)), [rows, picked]);
   const allTicked = rows.length > 0 && ticked.length === rows.length;
 
@@ -212,7 +237,7 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
 
   const marking: Marking = {
     can: marksLoad === "ready" && markingTeacher !== null,
-    busy: markBusy,
+    busy: markBusy || !tableReady,
     onMark: (uid, target) => void onMark(uid, target),
     onUndo: (uid, target, mark) => void onUndo(uid, target, mark),
   };
@@ -359,7 +384,7 @@ export function TeacherDashboard({ units, modules }: { units: ProgressUnit[]; mo
             ticked={ticked}
             units={units}
             modules={modules}
-            busy={markBusy}
+            busy={marking.busy}
             onMark={addMarks}
           />
         ) : null}

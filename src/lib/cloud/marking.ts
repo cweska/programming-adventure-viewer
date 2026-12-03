@@ -23,6 +23,18 @@ export type MarkWrite = { uid: string; course?: Record<string, TeacherMark>; cam
 const MAX_NAME = 100;
 
 /**
+ * Numbers the Teacher view's loads. Each load takes a ticket, and its answer is used only while the ticket is still
+ * the newest: an older, slower answer (for a class picked before) never replaces the table the teacher is marking.
+ */
+export function loadTickets(): () => () => boolean {
+  let newest = 0;
+  return () => {
+    const ticket = ++newest;
+    return () => ticket === newest;
+  };
+}
+
+/**
  * The mark a teacher makes now. `by` is their email in lower case: the rules check `updatedBy` against it, and
  * normalizeMarks drops a mark with no `by`. The name is only for showing, so a long one is cut short.
  */
