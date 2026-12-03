@@ -8,6 +8,7 @@ import {
   normalizeCampaignMarks,
   normalizeMarks,
   setCourseMarks,
+  takesMarks,
   taskMark,
 } from "./marks";
 
@@ -72,10 +73,22 @@ describe("which mark counts", () => {
     expect(itemMark(NO_MARKS, "hello", lesson)).toBeUndefined();
   });
 
-  it("counts a form's mark for its questions too", () => {
-    expect(itemMark({ "hello/qc1-a": mark }, "hello", questions)).toEqual(mark);
-    expect(itemMark({ "hello/qc1-a": mark }, "hello", form)).toEqual(mark);
-    expect(itemMark({ "hello/qc1-b": mark }, "hello", questions)).toBeUndefined();
+  it("counts a required form's mark for its questions too", () => {
+    const required = { id: "rc-part1-a", kind: "testout" as const, optional: false };
+    const itsQuestions = { id: "rc-part1-a-questions", kind: "quiz" as const, optional: false };
+    expect(itemMark({ "ready/rc-part1-a": mark }, "ready", itsQuestions)).toEqual(mark);
+    expect(itemMark({ "ready/rc-part1-a": mark }, "ready", required)).toEqual(mark);
+    expect(itemMark({ "ready/rc-part1-b": mark }, "ready", itsQuestions)).toBeUndefined();
+    expect(itemMark({ ready: mark }, "ready", required)).toEqual(mark);
+  });
+
+  it("counts no mark on an optional test-out form or its questions: a mark can't pass a Quick Check", () => {
+    expect(takesMarks(form)).toBe(false);
+    expect(takesMarks(questions)).toBe(false);
+    expect(takesMarks(challenge)).toBe(true);
+    expect(itemMark({ "hello/qc1-a": mark }, "hello", form)).toBeUndefined();
+    expect(itemMark({ "hello/qc1-a": mark, "hello/qc1-a-questions": mark }, "hello", questions)).toBeUndefined();
+    expect(taskMark({ "hello/qc1-a": mark, hello: mark }, "hello", form, "t1")).toBeUndefined();
   });
 
   it("counts a task mark on a lesson's exercises only", () => {

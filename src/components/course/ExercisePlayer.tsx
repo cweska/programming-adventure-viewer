@@ -144,6 +144,8 @@ export type ExercisePlayerProps = {
    * still follow the student's own `done`, and their own pass celebrates as usual.
    */
   marked?: boolean;
+  /** What a mark can't give here, in place of "You can still do it, or go on." (readiness.ts ownWorkNote). */
+  markedNote?: string;
 };
 
 type RunView = {
@@ -462,6 +464,7 @@ export function ExercisePlayer({
   onDone,
   compareFrom,
   marked = false,
+  markedNote,
 }: ExercisePlayerProps) {
   const progress = useCourseProgress();
   const saved: ExerciseProgress | undefined = progress.exercises[key];
@@ -1618,7 +1621,7 @@ export function ExercisePlayer({
           {marked && !done ? (
             <div className="ex-marked" data-testid="exercise-marked">
               <p>
-                Your teacher marked this {markedNoun(mode)} complete. You can still do it, or go on.
+                Your teacher marked this {markedNoun(mode)} complete. {markedNote ?? "You can still do it, or go on."}
               </p>
               {next ? (
                 next.href ? (

@@ -34,6 +34,8 @@ import {
   LOCKED_FORM_TEXT,
   lockReason,
   nextQuestionsForm,
+  OWN_PART1_TEXT,
+  ownWorkNote,
   part1Missed,
   part1Missing,
   part1Tried,
@@ -354,6 +356,25 @@ describe("teacher marks in the Readiness Check", () => {
     expect(statusWith(missedOne, "rc-part1-a-questions", marked)).toBe("done");
     // Forms B and C are practice that opens after the student's own Part 1 A and Mar'tu's notes: still locked.
     expect(formsUnlocked(U, items, plan, missedOne)).toBe(false);
+    // So the lock's reason is the student's own: it still asks for the questions, and a fresh start says what opens it.
+    const byMark = markedById(marked, U, items);
+    expect(lockReason(U, items, plan, missedOne, byMark)).toBe("Answer Part 1 A's questions once.");
+    const fresh = apply(emptyProgress(), read("before-we-continue"), read("rc-review"));
+    expect(lockReason(U, items, plan, fresh)).toBeNull();
+    expect(lockReason(U, items, plan, fresh, byMark)).toBe(OWN_PART1_TEXT);
+    expect(lockReason(U, items, plan, fresh, markedById(marks(U), U, items))).toBe(OWN_PART1_TEXT);
+  });
+
+  it("says under a mark what only the student's own work gives: the result, or the rest of the core", () => {
+    const result = "Do it yourself to get your Readiness result.";
+    for (const id of [plan.required, "rc-part1-a-questions", plan.miniBoss, plan.twinBoss]) {
+      expect(ownWorkNote(plan, id ?? "")).toBe(result);
+    }
+    expect(ownWorkNote(plan, "rc-explain")).toBe("Do it yourself too: the Readiness Check counts only your own work.");
+    for (const id of ["before-we-continue", "rc-review", "rc-part1-b", "rc-part1-b-questions"]) {
+      expect(ownWorkNote(plan, id)).toBeNull();
+    }
+    expect(ownWorkNote(null, "rc-part1-a")).toBeNull();
   });
 
   it("the result says what the teacher marked, and gives no verdict for it", () => {
@@ -385,8 +406,9 @@ describe("teacher marks in the Readiness Check", () => {
     const tasks = apply(emptyProgress(), read("before-we-continue"), ...passAll("rc-part1-a"));
     expect(nextUpItem(U, items, tasks)?.id).toBe("rc-part1-a-questions");
     expect(nextUpItem(U, items, tasks, marked)?.id).toBe("rc-miniboss-a");
+    // The lock is the student's own, so its reason still asks for their own answers.
     expect(lockReason(U, items, plan, tasks)).toBe("Answer Part 1 A's questions once.");
-    expect(lockReason(U, items, plan, tasks, asked)).toBeNull();
+    expect(lockReason(U, items, plan, tasks, asked)).toBe("Answer Part 1 A's questions once.");
     expect(readinessFinish(summary, plan, plan.required, tasks, true, asked)).toMatchObject({
       complete: true,
       text: "Every task is done, and your teacher marked the questions complete. Next: the mini-boss.",

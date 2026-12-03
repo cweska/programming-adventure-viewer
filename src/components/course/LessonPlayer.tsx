@@ -10,6 +10,7 @@ import {
   afterPart1,
   part1Missed,
   part1Missing,
+  ownWorkNote,
   part1Shown,
   readinessPlan,
   readinessQuestions,
@@ -340,6 +341,7 @@ function ExerciseRow({
         mode={mode}
         next={next}
         marked={markedOnly(index)}
+        markedNote={ownWorkNote(readinessPlan(unit.items), item.id) ?? undefined}
       />
 
       <div className="ex-nav" data-testid="exercise-nav">
@@ -553,6 +555,7 @@ function SinglePlayable({ props, item }: { props: ItemPageProps; item: ProjectIt
         next={{ label: "Continue", href: nextHref }}
         compareFrom={compareFrom}
         marked={marked}
+        markedNote={ownWorkNote(plan, item.id) ?? undefined}
       />
       {campaign && done ? (
         <div className="item-footer ex-finish" id="item-finish" tabIndex={-1} data-testid="item-finish" data-readiness="true">

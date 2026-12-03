@@ -10,7 +10,14 @@
  *   open     not done yet: how far the student is, and "Mark complete"
  */
 import type { CourseProgress } from "../course/contracts";
-import { itemMark, markPath, type CampaignMarks, type CourseMarks, type TeacherMark } from "../course/marks";
+import {
+  itemMark,
+  markPath,
+  takesMarks,
+  type CampaignMarks,
+  type CourseMarks,
+  type TeacherMark,
+} from "../course/marks";
 import { itemStatus, taskRow, unitProgress, type ProgressItem, type ProgressUnit } from "../course/progress";
 import { markedLessons, outlineLessons, rank, type CampaignModuleOutline } from "../lesson/position";
 import type { CampaignRow } from "./client";
@@ -47,6 +54,11 @@ function itemLabel(item: ProgressItem): string {
   return item.title?.trim() || item.id;
 }
 
+/** A unit's items a teacher can mark: not the optional test-out forms or their questions (takesMarks). */
+function markableItems(unit: ProgressUnit): ProgressItem[] {
+  return unit.items.filter(takesMarks);
+}
+
 /** A lesson's tasks (the only items whose tasks a teacher marks one by one). */
 function markableTasks(item: ProgressItem): readonly { id: string; title?: string }[] {
   return item.kind === "lesson" ? (item.exercises ?? []) : [];
@@ -75,7 +87,7 @@ function itemState(unit: ProgressUnit, item: ProgressItem, course: CourseProgres
   const own = marks[markPath(unit.id, item.id)];
   if (own) return { kind: "marked", mark: own };
   if (itemMark(marks, unit.id, item)) {
-    // Not its own mark: the whole unit's, or (for a Quick Check form's questions) the form's.
+    // Not its own mark: the whole unit's, or (for a required form's questions) the form's.
     const text = !item.optional && marks[markPath(unit.id)] ? "Marked with the whole unit" : "Marked with its form";
     return { kind: "covered", text };
   }
@@ -127,14 +139,17 @@ function itemNode(unit: ProgressUnit, item: ProgressItem, course: CourseProgress
   };
 }
 
-/** Every unit, its items, and each lesson's tasks, as they stand for one student. */
+/**
+ * Every unit, the items a teacher can mark in it, and each lesson's tasks, as they stand for one student. A unit's
+ * optional test-out forms and their questions are left out: a mark can't pass them (takesMarks).
+ */
 export function courseTree(units: readonly ProgressUnit[], course: CourseProgress, marks: CourseMarks): MarkNode[] {
   return units.map((unit) => ({
     target: { area: "course", key: markPath(unit.id) },
     level: "unit",
     label: unit.title,
     state: unitState(unit, course, marks),
-    children: unit.items.map((item) => itemNode(unit, item, course, marks)),
+    children: markableItems(unit).map((item) => itemNode(unit, item, course, marks)),
   }));
 }
 
@@ -235,7 +250,7 @@ function find(
     const unit = units.find((entry) => entry.id === parts[0]);
     if (!unit || parts.length > 3) return null;
     if (parts.length === 1) return { area: "course", unit };
-    const item = unit.items.find((entry) => entry.id === parts[1]);
+    const item = markableItems(unit).find((entry) => entry.id === parts[1]);
     if (!item) return null;
     if (parts.length === 2) return { area: "course", unit, item };
     const index = markableTasks(item).findIndex((exercise) => exercise.id === parts[2]);
@@ -391,7 +406,10 @@ export function bulkPartChoices(
   if (!unit) return [];
   return [
     { value: "", label: "Whole unit" },
-    ...unit.items.map((item) => ({ value: item.id, label: `${itemLabel(item)}${item.optional ? " (optional)" : ""}` })),
+    ...markableItems(unit).map((item) => ({
+      value: item.id,
+      label: `${itemLabel(item)}${item.optional ? " (optional)" : ""}`,
+    })),
   ];
 }
 

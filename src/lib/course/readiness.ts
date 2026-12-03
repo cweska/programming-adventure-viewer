@@ -244,9 +244,16 @@ export function part1Missing(
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
+/** Under the lock when a teacher's mark makes Part 1 A look done, and the list of what is missing would be too long. */
+export const OWN_PART1_TEXT =
+  "Forms B and C are extra practice. They open after you press Run once on every Part 1 A task and answer its " +
+  "questions once yourself.";
+
 /**
- * Why forms B and C are still locked (part1Missing), or null when only the notes are missing, or nothing is. The lock
- * itself is the student's own (formsUnlocked); `marked` only keeps the reason from asking for what the teacher marked.
+ * Why forms B and C are still locked: what the student's own Part 1 A still needs (part1Missing without marks). The
+ * lock is the student's own (formsUnlocked), so a teacher's mark never hides what would open it. Null when only the
+ * notes are missing, or nothing is, or on a fresh start (the row's own label says enough). When `marked` covers Part 1
+ * A or its questions, the label reads as done, so a fresh start says what opens the forms (OWN_PART1_TEXT).
  */
 export function lockReason(
   unitId: string,
@@ -256,7 +263,23 @@ export function lockReason(
   marked: (id: string) => boolean = NOTHING_MARKED,
 ): string | null {
   if (formsUnlocked(unitId, items, plan, progress)) return null;
-  return part1Missing(unitId, items, plan, progress, marked);
+  const missing = part1Missing(unitId, items, plan, progress);
+  if (missing !== null || part1Tried(unitId, items, plan, progress)) return missing;
+  const quiz = plan.questions[plan.required];
+  return marked(plan.required) || (quiz !== undefined && marked(quiz)) ? OWN_PART1_TEXT : null;
+}
+
+/**
+ * What a teacher's mark can't give, said under the mark on the item's page: Part 1 A, its questions and the mini-bosses
+ * give the Readiness result only from the student's own work, and the explain question is part of the core the student
+ * does themselves. Null for any other item (and outside a readiness unit): there, doing marked work is practice.
+ */
+export function ownWorkNote(plan: ReadinessPlan | null, itemId: string): string | null {
+  if (!plan) return null;
+  const forResult = [plan.required, plan.questions[plan.required], plan.miniBoss, plan.twinBoss];
+  if (forResult.includes(itemId)) return "Do it yourself to get your Readiness result.";
+  if (itemId === plan.explain) return "Do it yourself too: the Readiness Check counts only your own work.";
+  return null;
 }
 
 /** Every task position of Part 1 passed, in form A or a twin. */

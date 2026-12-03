@@ -147,9 +147,9 @@ export function UnitPage({ unit, campaign, glossary, readinessRoutes }: UnitPage
   const nextUp = plan ? nextUpItem(unit.id, unit.items, progress, marks) : nextUpItem(unit.id, items, progress, marks);
   const light = coursePreset(progress.settings) === "short";
   const skills = READINESS_ITEMS[unit.id];
-  // Under the first locked row: what Part 1 A still needs (a task skipped without a Run is named), never a bare lock.
-  // Never what the teacher marked complete: a marked Part 1 A needs nothing more, marked questions aren't asked for.
-  // (Forms B and C stay locked until the student's own Part 1 A and the notes: they are practice.)
+  // Under the first locked row: what the student's own Part 1 A still needs (a task skipped without a Run is named).
+  // Forms B and C stay locked until the student's own Part 1 A and the notes (they are practice), so a teacher's mark
+  // never hides the reason: when a mark makes Part 1 A look done, the row says what still opens the forms.
   const firstLocked = plan ? items.find((item) => rowState(item) === "locked")?.id : undefined;
   const teacherMarked = markedById(marks, unit.id, unit.items);
   const lockWhy = plan && firstLocked ? lockReason(unit.id, unit.items, plan, progress, teacherMarked) : null;

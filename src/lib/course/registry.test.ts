@@ -178,6 +178,14 @@ describe("lookups and links", () => {
     expect(JSON.stringify(outline)).not.toContain("x = 1");
   });
 
+  it("names a task in plain words for the Teacher view, as the student sees it (no backticks)", () => {
+    const unit = findUnit("control-flow");
+    const at = unit?.items.findIndex((item) => item.id === "when-spells-fizzle") ?? -1;
+    const tasks = unit ? teacherUnitOutline(unit).items[at]?.exercises : undefined;
+    expect(tasks?.find((task) => task.id === "equals-is-not-def")?.title).toBe("= is not def");
+    expect(JSON.stringify(tasks)).not.toContain("`");
+  });
+
   it("collects glossary entries from prose and hints, by term or alias, ignoring case", () => {
     const item = hello.items[0];
     expect(glossaryFor(item, entries).map((entry) => entry.term)).toEqual(["variable", "string"]);

@@ -3,6 +3,7 @@
 import type { ItemPageProps } from "../../lib/course/contracts";
 import { itemMark, useCourseMarks } from "../../lib/course/marks";
 import { itemStatus, unitReadiness, useCourseProgress } from "../../lib/course/progress";
+import { ownWorkNote, readinessPlan } from "../../lib/course/readiness";
 import { ArticleView } from "./ArticleView";
 import { CheatsheetView } from "./CheatsheetView";
 import { Breadcrumbs, unitLabel } from "./CourseBits";
@@ -32,7 +33,8 @@ function ItemBody(props: ItemPageProps) {
 
 /**
  * The teacher marked this item complete (or its whole unit), and the student hasn't done it themselves. The players
- * below keep showing the student's own work (best score, "Mark as read"): this one note says it counts.
+ * below keep showing the student's own work (best score, "Mark as read"): this one note says it counts. In a
+ * readiness unit, the items only the student's own work can finish say so (readiness.ts ownWorkNote).
  */
 function TeacherMarkNote({ unit, item }: Pick<ItemPageProps, "unit" | "item">) {
   const progress = useCourseProgress();
@@ -41,9 +43,10 @@ function TeacherMarkNote({ unit, item }: Pick<ItemPageProps, "unit" | "item">) {
   // The full item knows a lesson's exercises; a readiness unit's status also needs the unit's other items.
   const earned = itemStatus(unit.id, item, progress, unitReadiness(unit.items) ? unit.items : undefined);
   if (earned === "done" || earned === "tested-out") return null;
+  const ownWork = ownWorkNote(readinessPlan(unit.items), item.id);
   return (
     <p className="teacher-mark-note" data-testid="teacher-mark-note" role="note">
-      Marked complete by your teacher. You can still do it for practice.
+      Marked complete by your teacher. {ownWork ?? "You can still do it for practice."}
     </p>
   );
 }

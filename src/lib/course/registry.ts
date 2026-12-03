@@ -8,7 +8,7 @@ import { z } from "zod";
 import courseJson from "../../../content/courses/intro-python/course.json";
 import glossaryJson from "../../../content/courses/intro-python/glossary.json";
 import { COURSE_HREF, itemHref, unitHref } from "../../components/course/course-links";
-import { findGlossaryEntry, glossaryRefs } from "../../components/course/prose-format";
+import { findGlossaryEntry, glossaryRefs, plainText } from "../../components/course/prose-format";
 import type { ProgressUnit } from "./progress";
 import type { ItemPageProps, UnitSummary } from "./contracts";
 import { isReadinessUnit, READINESS_ITEMS } from "./readiness";
@@ -187,8 +187,9 @@ export function unitOutline(unit: Unit): ProgressUnit {
 }
 
 /**
- * A unit as the Teacher view needs it: the outline, plus each lesson task's title, so a teacher can mark one task
- * complete by its name ("Task 2" when it has none). Only the teacher page sends this; students get unitOutline.
+ * A unit as the Teacher view needs it: the outline, plus each lesson task's title as plain text (no backticks, as the
+ * student sees it), so a teacher can mark one task complete by its name ("Task 2" when it has none). Only the teacher
+ * page sends this; students get unitOutline.
  */
 export function teacherUnitOutline(unit: Unit): ProgressUnit {
   const outline = unitOutline(unit);
@@ -201,7 +202,7 @@ export function teacherUnitOutline(unit: Unit): ProgressUnit {
         ...entry,
         exercises: item.exercises.map((exercise, at) => ({
           id: exercise.id,
-          title: exercise.title.trim() || `Task ${at + 1}`,
+          title: plainText(exercise.title).trim() || `Task ${at + 1}`,
         })),
       };
     }),

@@ -509,13 +509,14 @@ describe("teacher marks", () => {
   });
 
   it("never counts as passing a Quick Check, so it can't test the unit out", () => {
+    // A Quick Check takes no marks (marks.ts takesMarks): a mark saved for it, or its task, counts for nothing.
     const marked = marks("hello", "hello/quick-check", "hello/quick-check/t1");
-    expect(itemStatus("hello", quickCheck, emptyProgress(), undefined, marked)).toBe("done");
-    // The Quick Check's page shows its task marked, but the pass that tests the unit out (LessonPlayer's
-    // markTestedOut) reads the student's own tasks only. QuizPlayer's quickCheckPassed takes no marks at all.
+    expect(itemStatus("hello", quickCheck, emptyProgress(), undefined, marked)).toBe("not-started");
+    // The pass that tests the unit out (LessonPlayer's markTestedOut) reads the student's own tasks only, and
+    // QuizPlayer's quickCheckPassed takes no marks at all.
     expect(taskRow("hello", quickCheck, unit.items, emptyProgress(), marked)).toEqual({
       done: [false],
-      shown: [true],
+      shown: [false],
       passed: false,
     });
     const own = withExercise("hello/quick-check/t1", done)(emptyProgress());

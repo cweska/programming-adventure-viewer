@@ -166,7 +166,9 @@ on the **Teacher view** page. A mark only counts the work as done: it never chan
 themselves, so it never counts as a Quick Check pass or a Readiness Check result, and it can always be taken back.
 
 **For one student.** Click the student's name. Under *Mark work complete* is every unit (open one to see its items,
-and each lesson's tasks), then each campaign module and its lessons. Each line says how it stands:
+and each lesson's tasks), then each campaign module and its lessons. Quick Checks (and the Readiness Check's practice
+forms B and C and its re-check) aren't on the list: they are the student's own check of what they know. Each line
+says how it stands:
 
 - **Done** (or *Tested out*): the student did it. There is nothing to mark, and there is no "mark incomplete".
 - **Mark complete** (*Mark unit complete*, *Mark module complete*): not done yet. Marking a whole unit counts its

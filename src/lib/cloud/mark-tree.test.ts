@@ -90,14 +90,12 @@ describe("courseTree", () => {
       "hello/quiz: open Not started",
       "hello/extra: open Not started",
       "hello/extra/a: open Not done yet",
-      "hello/check: open Not started",
-      "hello/check-questions: open Not started",
     ]);
     expect(tree[0]).toMatchObject({ level: "unit", label: "Hello, World" });
     expect(tree[0].children[0].children.map((task) => task.label)).toEqual(["Say hello", "Task 2"]);
     expect(tree[0].children[2]).toMatchObject({ label: "Extra practice", optional: true });
-    // Only a lesson's tasks are marked one by one: a Quick Check's tasks are an assessment.
-    expect(tree[0].children[3].children).toEqual([]);
+    // The Quick Check and its questions aren't listed: a mark can't pass them for the student.
+    expect(flat(tree).some((line) => line.startsWith("hello/check"))).toBe(false);
   });
 
   it("shows a task mark on the task, and the lesson done through it", () => {
@@ -120,19 +118,52 @@ describe("courseTree", () => {
       "hello/quiz: covered Marked with the whole unit",
       "hello/extra: open Not started",
       "hello/extra/a: open Not done yet",
-      "hello/check: open Not started",
-      "hello/check-questions: open Not started",
     ]);
   });
 
-  it("covers a lesson's tasks with the item's mark, and a form's questions with the form's", () => {
-    const marks: CourseMarks = { "hello/print": mark, "hello/check": mark };
+  it("covers a lesson's tasks with the item's mark", () => {
+    const marks: CourseMarks = { "hello/print": mark };
     const lines = flat(courseTree(units, started, marks));
     expect(lines).toContain("hello/print: marked by carter.weska@school.org");
     expect(lines).toContain("hello/print/b: covered Marked with the whole item");
-    expect(lines).toContain("hello/check: marked by carter.weska@school.org");
-    expect(lines).toContain("hello/check-questions: covered Marked with its form");
     expect(lines[0]).toBe("hello: open 1 of 2 done (1 marked)");
+  });
+
+  it("lists a required form and covers its questions with its mark, but leaves the optional forms out", () => {
+    const ready: ProgressUnit = {
+      id: "ready",
+      order: 10,
+      title: "Readiness Check",
+      published: true,
+      items: [
+        { id: "part-a-questions", kind: "quiz", optional: false, title: "Part 1 A questions", questionCount: 2 },
+        { id: "part-a", kind: "testout", optional: false, title: "Part 1 A", exercises: [{ id: "t" }] },
+        { id: "part-b-questions", kind: "quiz", optional: true, title: "Part 1 B questions", questionCount: 2 },
+        { id: "part-b", kind: "testout", optional: true, title: "Part 1 B", exercises: [{ id: "t" }] },
+      ],
+    };
+    const lines = flat(courseTree([ready], emptyProgress(), { "ready/part-a": mark, "ready/part-b": mark }));
+    expect(lines).toEqual([
+      "ready: covered Done (2 marked)",
+      "ready/part-a-questions: covered Marked with its form",
+      "ready/part-a: marked by carter.weska@school.org",
+    ]);
+    expect(bulkPartChoices("course:ready", [ready], modules).map((choice) => choice.value)).toEqual([
+      "",
+      "part-a-questions",
+      "part-a",
+    ]);
+    const doc: ProgressDoc = {
+      uid: "ava",
+      displayName: "Ava",
+      email: "ava@school.org",
+      classroomId: "",
+      classroomName: "",
+      joinCode: "",
+    };
+    const [row] = reportRows([doc], [ready], modules);
+    expect(markState({ area: "course", key: "ready/part-b" }, row, [ready], modules)).toBeNull();
+    expect(markState({ area: "course", key: "ready/part-a" }, row, [ready], modules)?.kind).toBe("open");
   });
 
   it("says Done for work the student earned, even where a mark is left over", () => {
@@ -312,6 +343,8 @@ describe("bulk marking", () => {
     expect(planBulkMark({ area: "course", key: "gone" }, rows, units, modules)).toBeNull();
     expect(planBulkMark({ area: "course", key: "hello/quiz/a" }, rows, units, modules)).toBeNull();
     expect(planBulkMark({ area: "course", key: "hello/check/t" }, rows, units, modules)).toBeNull();
+    // A Quick Check form takes no marks.
+    expect(planBulkMark({ area: "course", key: "hello/check" }, rows, units, modules)).toBeNull();
     expect(planBulkMark({ area: "campaign", key: "empty" }, rows, units, modules)).toBeNull();
     expect(planBulkMark({ area: "campaign", key: "keep/gone" }, rows, units, modules)).toBeNull();
     expect(markState({ area: "course", key: "hello/print/zzz" }, rows[0], units, modules)).toBeNull();
@@ -373,8 +406,6 @@ describe("the bulk panel's menus", () => {
       "Printing",
       "Quick quiz",
       "Extra practice (optional)",
-      "Quick Check (optional)",
-      "Quick Check questions (optional)",
     ]);
     expect(bulkPartChoices("campaign:keep", units, modules)).toEqual([
       { value: "", label: "Whole module" },

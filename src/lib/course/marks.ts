@@ -9,7 +9,8 @@
  *
  * Keys are course paths, as itemKey and exerciseKey build them (every id is a slug, so "/" only ever separates):
  *   "unit"                   the whole unit: every core (not optional) item in it counts as done
- *   "unit/item"              one item (for a Quick Check form, its "<form>-questions" quiz too)
+ *   "unit/item"              one item (for a required test-out form, its "<form>-questions" quiz too); never an
+ *                            optional test-out form or its questions (takesMarks)
  *   "unit/item/exercise"     one task of a lesson (ignored on other kinds of item)
  */
 import { useSyncExternalStore } from "react";
@@ -84,10 +85,23 @@ export function normalizeCampaignMarks(value: unknown): CampaignMarks {
 type MarkedItem = Pick<ProgressItem, "id" | "kind" | "optional">;
 
 /**
+ * Whether a teacher can mark an item complete. Not an optional test-out form (a unit's Quick Check, or the Readiness
+ * Check's extra forms and re-check) or its questions ("<form>-questions"): those are the student's own check of what
+ * they know, and a mark can't pass one for them, so it would only tick its tasks. A required form (the Readiness
+ * Check's Part 1 A) and its questions can be marked.
+ */
+export function takesMarks(item: MarkedItem): boolean {
+  if (!item.optional) return true;
+  return item.kind !== "testout" && !(item.kind === "quiz" && item.id.endsWith("-questions"));
+}
+
+/**
  * The mark that makes an item count as done: its own; else the unit's, when the item is core (not optional); else,
- * for a form's questions quiz ("<form>-questions"), its form's (a form is passed with its questions).
+ * for a form's questions quiz ("<form>-questions"), its form's (a form is passed with its questions). An item that
+ * takes no marks (takesMarks) has none, even if one was saved for it.
  */
 export function itemMark(marks: CourseMarks, unitId: string, item: MarkedItem): TeacherMark | undefined {
+  if (!takesMarks(item)) return undefined;
   const own = marks[markPath(unitId, item.id)];
   if (own) return own;
   if (!item.optional) {
